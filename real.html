@@ -327,42 +327,42 @@
   if (scene.moon) scene.moon.show = false;
 
   // ---------- 画質の切り替え（標準／高画質） ----------
-  // メモリ対策：メモリの上限を小さくしすぎると建物が欠けるため上限はそのままにし、
-  // 高画質のときは同時に読み込む区の数を減らして（4→2）グラフィックのメモリを節約する
-  const maxAreas = () => state.quality === 'high' ? 2 : 4;
+  // 方針：高画質でも「建物のデータ（形・外壁の写真・ロゴ）」と「太陽の光の当たり方」は標準とまったく同じ。
+  //       色や明るさを変える処理（HDR・ぼかし系のギザギザ消し・時刻の固定・陰影）は使わず、次の2つだけを足す。
+  //   ① 建物をより細かく読み込む（遠くのビルも、近くで見るのと同じ細かい外壁写真に早めに切り替わる）
+  //   ② 地面に落ちる建物の影（太陽が出ている時間だけ。光の向きは標準と同じ現在時刻の太陽）
+  //      建物は影を「落とす」だけで「受けない」設定なので、ビルの外壁の見え方は標準とまったく同じ
+  const maxAreas = () => 4; // 同時に読み込む区の数（どちらの画質でも同じ。減らすと遠くのビルが消えるため）
+  const SSE = () => state.quality === 'high' ? 6 : 12;   // 小さいほど細かい（標準12・高画質6）
   state.quality = store.get('quality') === 'high' ? 'high' : 'standard';
   scene.shadowMap.softShadows = true;
   scene.shadowMap.size = 2048;
-  scene.shadowMap.darkness = 0.35;
+  scene.shadowMap.darkness = 0.45;
   scene.shadowMap.maximumDistance = 4000;
-  const aoOk = C.PostProcessStageLibrary.isAmbientOcclusionSupported(scene);
-  if (aoOk) Object.assign(scene.postProcessStages.ambientOcclusion.uniforms,
-    { intensity: 2.2, bias: 0.12, lengthCap: 0.03, stepSize: 1.0, frustumLength: 1000, blurStepSize: 0.86 });
+
+  // 画面の中心から見た太陽の高さ（度）。夜に影をつけると建物が全部暗くなるので、昼だけ影をつける
+  function sunElevation(){
+    const t = viewer.clock.currentTime;
+    const m = C.Transforms.computeIcrfToFixedMatrix(t) || C.Transforms.computeTemeToPseudoFixedMatrix(t);
+    const sun = C.Matrix3.multiplyByVector(m, C.Simon1994PlanetaryPositions.computeSunPositionInEarthInertialFrame(t), new C.Cartesian3());
+    const { lon, lat } = viewCenter();
+    const p = C.Cartesian3.fromDegrees(lon, lat);
+    const up = C.Ellipsoid.WGS84.geodeticSurfaceNormal(p, new C.Cartesian3());
+    const dir = C.Cartesian3.normalize(C.Cartesian3.subtract(sun, p, new C.Cartesian3()), new C.Cartesian3());
+    return 90 - C.Math.toDegrees(C.Cartesian3.angleBetween(up, dir));
+  }
+  function updateShadows(){ viewer.shadows = state.quality === 'high' && sunElevation() > 3; }
+  setInterval(updateShadows, 60000);
 
   function applyQuality(){
     const hi = state.quality === 'high';
-    // 影：高画質では、影がきれいに出る昼すぎ（日本時間13:00）に時刻を固定
-    if (hi){
-      const d = new Date();
-      viewer.clock.currentTime = C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 4, 0, 0)));
-      viewer.clock.shouldAnimate = false;
-    } else {
-      viewer.clock.currentTime = C.JulianDate.now(); viewer.clock.shouldAnimate = true;
-    }
-    viewer.shadows = hi;                              // 建物の影
-    scene.globe.enableLighting = hi;                  // 太陽の向きで地面にも明暗
-    scene.highDynamicRange = hi;                      // 明るさの幅を広く
-    scene.postProcessStages.fxaa.enabled = hi;        // ふちのギザギザを消す
-    if (aoOk) scene.postProcessStages.ambientOcclusion.enabled = hi; // すき間や足元の陰影
-    // LOD3（窓・ベランダまで作り込んだ精細モデル）：高画質のときだけ、ある地域で重ねて表示
-    state.loaded.forEach(rec => {
-      if (hi && rec.tileset && rec.area.u3 && !rec.lod3) loadLod3(rec);
-      if (!hi && rec.lod3){ if (rec.lod3 !== 'loading') scene.primitives.remove(rec.lod3); rec.lod3 = null; rec.lod3ids = null; }
-    });
-    refreshStyles(); updateStatus();
+    state.loaded.forEach(rec => { if (rec.tileset) rec.tileset.maximumScreenSpaceError = SSE(); }); // ①
+    scene.globe.maximumScreenSpaceError = hi ? 1.33 : 2;                     // 地面の航空写真も少し細かく
+    updateShadows();                                                         // ②
+    updateStatus();
     $('qStd').classList.toggle('on', !hi); $('qHigh').classList.toggle('on', hi);
     $('qHelp').textContent = hi
-      ? '高画質：建物の影・自然な陰影に加え、港区・横浜・大阪梅田・京都など24地域では窓まで作り込んだ建物（LOD3）を表示します。動きが重いときは「標準」に戻してください。'
+      ? '高画質：ビルのデザインや光の当たり方は標準と同じまま、遠くのビルまで細かい外壁で表示し、地面に建物の影（昼のみ）を落とします。動きが重いときは「標準」に戻してください。'
       : '標準：軽くてスマホでも快適。より本物らしく見たいときは「高画質」へ（パソコン向け）。';
   }
   function setQuality(q){
@@ -445,7 +445,7 @@
     const rec = { area, tileset: null, offset: 0 };
     state.loaded.set(area.c, rec);
     try {
-      const ts = await C.Cesium3DTileset.fromUrl(area.u, { maximumScreenSpaceError: 12 });
+      const ts = await C.Cesium3DTileset.fromUrl(area.u, { maximumScreenSpaceError: SSE() });
       if (state.loaded.get(area.c) !== rec){ ts.destroy(); return; }
       rec.tileset = ts; ts._dkbArea = rec;
       // PLATEAUの高さは「楕円体高」＝標高＋ジオイド高。地形は標高なので、ジオイド高のぶん下げてそろえる
@@ -453,8 +453,8 @@
       const center = C.Cartesian3.fromDegrees((area.b[0] + area.b[2]) / 2, (area.b[1] + area.b[3]) / 2, 0);
       const n = C.Ellipsoid.WGS84.geodeticSurfaceNormal(center, new C.Cartesian3());
       ts.modelMatrix = C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(n, -rec.offset, n));
+      ts.shadows = C.ShadowMode.CAST_ONLY; // 影は地面に落とすだけ。建物の外壁は暗くしない
       scene.primitives.add(ts);
-      if (state.quality === 'high' && area.u3) loadLod3(rec);
       // 自動復旧：建物データの読み込みに失敗したら、少し待ってこの区を読み込み直す（最大2回）
       ts.tileFailed.addEventListener(e => {
         console.warn('tile failed', area.n, e?.message);
@@ -474,29 +474,9 @@
   }
   const areaRetries = new Map();
 
-  // 高画質用：LOD3（精細モデル）を重ねて読み込み、同じ建物のLOD2は隠す
-  async function loadLod3(rec){
-    rec.lod3 = 'loading';
-    try {
-      const t3 = await C.Cesium3DTileset.fromUrl(rec.area.u3, { maximumScreenSpaceError: 12 });
-      if (state.loaded.get(rec.area.c) !== rec || rec.lod3 !== 'loading' || state.quality !== 'high'){ t3.destroy(); if (rec.lod3 === 'loading') rec.lod3 = null; return; }
-      t3._dkbArea = rec; t3.modelMatrix = rec.tileset.modelMatrix.clone();
-      rec.lod3 = t3; rec.lod3ids = new Set();
-      let timer = 0;
-      t3.tileLoad.addEventListener(tile => {
-        const c = tile.content;
-        for (let i = 0; i < c.featuresLength; i++) rec.lod3ids?.add(c.getFeature(i).getProperty('gml_id'));
-        clearTimeout(timer); timer = setTimeout(refreshStyles, 300);
-      });
-      scene.primitives.add(t3);
-      refreshStyles();
-    } catch (e) { console.warn('LOD3 load failed', rec.area.n, e); rec.lod3 = null; }
-  }
   function unloadArea(code){
     const rec = state.loaded.get(code); state.loaded.delete(code);
     if (rec?.tileset) scene.primitives.remove(rec.tileset);
-    if (rec?.lod3 && rec.lod3 !== 'loading') scene.primitives.remove(rec.lod3);
-    if (rec) rec.lod3 = null;
   }
 
   function updateAreas(){
@@ -538,7 +518,7 @@
     if (camH > 20000) return status('ズームすると、その場所のPLATEAU 3D建物が表示されます');
     const { lon, lat } = viewCenter();
     const L = C.Math.toRadians(lon), B = C.Math.toRadians(lat);
-    const label = a => `（PLATEAU LOD${a.l}${a.u3 && state.quality === 'high' ? '＋精細LOD3' : ''}${a.t ? '・写真付き' : ''}）`;
+    const label = a => `（PLATEAU LOD${a.l}${a.t ? '・写真付き' : ''}）`;
     const name = await placeName(lon, lat); // 地名で判定（区の境目でも正確）
     if (seq !== statusSeq) return; // その間にカメラが動いた
     // 地名の書き方の違い（「東京都」が付かない等）を吸収：範囲内の区で、市区町村名が地名に含まれるものを選ぶ
@@ -556,6 +536,7 @@
     status(match ? `📍 ${name}${label(match)}` : `📍 ${name || 'この場所'}（PLATEAUの建物データなし・建物を置くことはできます）`);
   }
   viewer.camera.moveEnd.addEventListener(updateAreas);
+  viewer.camera.moveEnd.addEventListener(() => updateShadows());
 
   // ---------- 表示スタイル（選択中は黄色、隠す建物は非表示） ----------
   function hiddenIds(){
@@ -570,13 +551,7 @@
     const color = state.sel ? [['${gml_id} === ' + q(state.sel.gmlId), "color('#ffd400')"]] : [];
     state.loaded.forEach(rec => {
       if (!rec.tileset) return;
-      const hasL3 = rec.lod3 && rec.lod3 !== 'loading';
-      const dup = hasL3 && rec.lod3ids ? [...rec.lod3ids].map(id => ['${gml_id} === ' + q(id), 'false']) : [];
       rec.tileset.style = new C.Cesium3DTileStyle({
-        show: { conditions: [...hid, ...dup, ['true', 'true']] },
-        color: { conditions: [...color, ['true', "color('white')"]] },
-      });
-      if (hasL3) rec.lod3.style = new C.Cesium3DTileStyle({
         show: { conditions: [...hid, ['true', 'true']] },
         color: { conditions: [...color, ['true', "color('white')"]] },
       });
@@ -769,7 +744,9 @@
     if (pieces.length === 1) json.root = { boundingVolume: pieces[0].bv, geometricError: 0, refine: 'ADD', content: { uri: pieces[0].url } };
     else json.root.boundingVolume = { sphere: unionSphere(pieces) };
     const url = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/json' }));
-    return C.Cesium3DTileset.fromUrl(url);
+    const ts = await C.Cesium3DTileset.fromUrl(url);
+    ts.shadows = C.ShadowMode.CAST_ONLY; // 置いた建物も、外壁の見え方は元のまま
+    return ts;
   }
   function unionSphere(pieces){
     const spheres = pieces.map(p => p.bv.region
