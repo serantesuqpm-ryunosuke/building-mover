@@ -9,6 +9,40 @@
 <meta property="og:description" content="本物そっくりな3D建物を、実寸そのままで好きな場所に置いてみよう。">
 <meta property="og:type" content="website">
 <script>window.CESIUM_BASE_URL = 'https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/';</script>
+<script>
+// ---------- 大きすぎる外壁写真を、デバイスに合った大きさに縮める ----------
+// 名古屋駅などのPLATEAUデータは、1タイルに 8192×8192 の外壁写真（グラフィックのメモリで約340MB）を使っていて、
+// CPU内蔵グラフィックのパソコンやスマホではメモリが足りず、ビルが出たり消えたり（ちらつき）・落ちる原因になる。
+// 東京のデータ（2048×2048）はそのまま。上限を超える大きな写真だけを縮める。
+(() => {
+  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  let gpu = '';
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+    gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    gl && gl.getExtension('WEBGL_lose_context')?.loseContext(); // 調べるためだけの一時的なものなので片づける
+  } catch {}
+  const dedicated = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*RX|Radeon\s*Pro|Arc\s*A\d/i.test(gpu);
+  // 上限（ピクセル）。0＝縮めない
+  window.__dkbMaxTex = mobile ? 2048 : dedicated ? 0 : 4096;
+  const original = window.createImageBitmap && window.createImageBitmap.bind(window);
+  if (!original || !window.__dkbMaxTex) return;
+  window.__dkbShrunk = 0;
+  window.createImageBitmap = async function (src, ...args){
+    const bmp = await original(src, ...args);
+    const max = window.__dkbMaxTex;
+    if (max && (bmp.width > max || bmp.height > max)){
+      const s = max / Math.max(bmp.width, bmp.height);
+      // 2回目は大きさを変えるだけ（上下反転などは1回目ですでに済んでいる）
+      const small = await original(bmp, { resizeWidth: Math.round(bmp.width * s), resizeHeight: Math.round(bmp.height * s), resizeQuality: 'high' });
+      bmp.close(); window.__dkbShrunk++;
+      return small;
+    }
+    return bmp;
+  };
+})();
+</script>
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Cesium.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Widgets/widgets.css">
 <style>
@@ -69,6 +103,12 @@
     background:var(--accent);color:#fff;border-radius:999px;padding:1px 6px;white-space:nowrap;font-weight:700}
   .seg button.on{background:#fff;color:var(--ink);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.12)}
   #fixBtn{position:absolute;right:12px;top:12px;z-index:5;background:rgba(255,255,255,.92);font-size:12px;padding:6px 10px}
+  #memBox{background:var(--chip);border-radius:10px;padding:8px 10px;font-size:12px;margin-bottom:10px}
+  #memBox .memRow{display:flex;justify-content:space-between;gap:6px;color:var(--sub)}
+  #memBox .memRow b{color:var(--ink)}
+  #memBox .memBar{height:6px;background:#e7e5e0;border-radius:99px;margin:5px 0 6px;overflow:hidden}
+  #memBox .memBar i{display:block;height:100%;width:0;background:var(--ok);border-radius:99px;transition:width .4s,background .4s}
+  #memBox button{width:100%;font-size:12px;padding:6px}
   #status{position:absolute;left:12px;top:12px;background:rgba(255,255,255,.92);border-radius:10px;
     padding:6px 10px;font-size:12px;z-index:5;max-width:70%}
   #toast{position:absolute;left:50%;top:52px;transform:translateX(-50%);background:rgba(20,20,20,.88);
@@ -86,19 +126,75 @@
   .note{font-size:11px;color:var(--sub);line-height:1.6}
   .rec{color:#d11;font-weight:700}
   .cesium-viewer-bottom{font-size:10px}
+  .fab{position:absolute;left:50%;bottom:40px;transform:translateX(-50%);z-index:6;display:none;
+    background:var(--accent);border-color:var(--accent);color:#fff;font-weight:700;font-size:16px;
+    padding:12px 22px;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+  #placeBar{position:absolute;left:12px;right:12px;bottom:34px;z-index:6;display:none;background:rgba(255,255,255,.96);
+    border-radius:14px;padding:10px;box-shadow:0 4px 14px rgba(0,0,0,.25);max-width:520px;margin:0 auto}
+  #placeBar .pbHint{font-size:12px;color:var(--sub);margin-bottom:8px;text-align:center}
+  #placeBar .pbRow{display:flex;gap:6px}
+  #placeBar button{flex:1;font-size:15px;padding:10px 6px}
+  #placeBar #pbRotL,#placeBar #pbRotR{flex:0 0 48px;font-size:20px}
+  #placeBar #pbOk{flex:1.4}
+  #panelToggle{display:none}
   @media (max-width:760px){
     #app{flex-direction:column-reverse}
-    #panel{width:100%;height:46%;border-right:none;border-top:1px solid var(--line)}
+    #panel{width:100%;height:40%;border-right:none;border-top:1px solid var(--line);transition:height .2s}
+    #app.collapsed #panel{height:0;padding:0;border-top:none;overflow:hidden}
+    #panelToggle{display:block;position:absolute;right:12px;bottom:34px;z-index:5;background:rgba(255,255,255,.92);font-size:12px;padding:7px 10px}
+    body.placing #panelToggle{display:none}
+    .fab{bottom:34px}
+    #modeBanner{display:none !important}
     .plans{grid-template-columns:1fr}
+  }
+  /* ===== スマホ横画面：左にせまいメニュー、右に大きな地図 ===== */
+  @media (orientation: landscape) and (max-height: 520px){
+    #app{flex-direction:row}
+    #panel{width:270px;height:100%;padding:10px 10px 30px;border-top:none;border-right:1px solid var(--line);font-size:13px;transition:width .2s}
+    #app.collapsed #panel{width:0;height:100%;padding:0;border-right:none;overflow:hidden}
+    #panel h1{font-size:16px}
+    #panel .tag{display:none}
+    #panel section{padding:8px 0}
+    #panelToggle{display:block;position:absolute;left:10px;right:auto;bottom:26px;z-index:5;background:rgba(255,255,255,.92);font-size:12px;padding:7px 10px}
+    body.placing #panelToggle{display:none}
+    #placeBar{bottom:8px;padding:6px 8px;max-width:460px}
+    #placeBar .pbHint{font-size:11px;margin-bottom:5px}
+    #placeBar button{padding:8px 6px;font-size:14px}
+    .fab{bottom:16px;font-size:15px;padding:10px 18px}
+    #status{font-size:11px;padding:4px 8px;max-width:55%}
+    #fixBtn{padding:4px 8px;font-size:11px}
+    #modeBanner{display:none !important}
+  }
+  /* ===== スマホ縦画面：横向きにしてもらう案内 ===== */
+  #rotateHint{display:none}
+  @media (orientation: portrait) and (max-width: 600px) and (pointer: coarse){
+    #rotateHint{display:flex;position:fixed;inset:0;z-index:30;background:rgba(20,20,20,.88);color:#fff;
+      flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;gap:14px}
+    #rotateHint .phone{font-size:56px;animation:turn 1.8s ease-in-out infinite}
+    @keyframes turn{0%,20%{transform:rotate(0)}50%,80%{transform:rotate(-90deg)}100%{transform:rotate(0)}}
+    #rotateHint button{font-size:15px;padding:10px 18px}
+    body.portraitOk #rotateHint{display:none}
   }
 </style>
 </head>
 <body>
+<div id="rotateHint">
+  <div class="phone">📱</div>
+  <div style="font-size:18px;font-weight:700">スマホを横向きにしてください</div>
+  <div style="font-size:13px;opacity:.85">横画面のほうが、地図が大きく見えて操作しやすくなります。</div>
+  <button class="primary" id="goLandscape">全画面・横向きで遊ぶ</button>
+  <button id="stayPortrait">このまま縦で使う</button>
+</div>
 <div id="app">
   <aside id="panel">
     <h1>どこでもビル <span style="font-size:13px;color:var(--accent)">リアル3D</span></h1>
     <p class="tag">国交省 PLATEAU の本物そっくりな3D建物を、実寸そのままで置いてみる</p>
     <a class="switch" href="index.html">🌍 世界の建物モード（シンプル表示）に切り替え</a>
+    <div id="memBox" title="3Dの建物が使っているメモリ（上限は画質・範囲・デバイスで自動調整）">
+      <div class="memRow"><span>🧠 メモリ</span><b id="memText">—</b></div>
+      <div class="memBar"><i id="memFill"></i></div>
+      <button id="memBtn" title="画面に映っていない部分のデータを捨てて、メモリを空けます（画面は止まりません）">🧹 メモリを空ける</button>
+    </div>
     <div class="quality">
       <span>画質</span>
       <div class="seg">
@@ -178,6 +274,20 @@
     <button id="fixBtn" title="表示がおかしいときに押すと、置いた建物と視点はそのままで画面を立て直します">🔧 表示を直す</button>
     <div id="toast"></div>
     <div id="modeBanner">配置モード：置きたい場所をクリック（Escで終了）</div>
+    <!-- 建物を選んだら出る「ビルを置く」ボタン -->
+    <button id="fabPlace" class="fab">📍 ビルを置く</button>
+    <!-- 配置中のバー：指（マウス）でなぞって場所を決め、「ここに置く」で確定 -->
+    <div id="placeBar">
+      <div class="pbHint">👆 指でなぞって、置く場所を決めてください（画面の向きは固定・2本指でズーム）</div>
+      <div class="pbRow">
+        <button id="pbRotL" title="左に15°回す">↺</button>
+        <button id="pbRotR" title="右に15°回す">↻</button>
+        <button id="pbCancel">✕ やめる</button>
+        <button id="pbOk" class="primary">✔ ここに置く</button>
+      </div>
+    </div>
+    <!-- スマホ縦画面：メニューをたたんで地図を大きくする -->
+    <button id="panelToggle">▼ メニューを隠す</button>
   </div>
 </div>
 
@@ -355,32 +465,78 @@
     dynamicScreenSpaceError: true,      // 地平線の近く（遠く）はあまり細かくしない
     foveatedScreenSpaceError: true,     // 画面の中心から先に細かくする
     cullRequestsWhileMoving: true,      // 動いている途中は、すぐ見えなくなる部分を読み込まない
-    memoryAdjustedScreenSpaceError: true, // 予算を超えたら、穴をあけるのではなく遠くから粗くする
+    // ※「予算を超えたら自動で粗くする」機能は使わない。名古屋駅のような重いデータで、
+    //   粗くする→捨てる→細かく読み直す…をくり返してビルがちかちかするため
+    memoryAdjustedScreenSpaceError: false,
   });
+  // いまの予算（MB）＝デバイスの予算と「3Dで表示する範囲」の予算の小さいほう
+  function budgetMB(){
+    const rangeMB = { 0.5: 640, 1: 1024, 1.5: 1280 }[rangeKm()] ?? Infinity;
+    return Math.min(memBudgetMB(), rangeMB);
+  }
+  // 3Dの建物がいま使っているメモリ（MB）。元の建物＋置いた建物＋配置中の建物
+  function usedMB(){
+    let b = 0;
+    state.loaded.forEach(r => { if (r.tileset) b += r.tileset.totalMemoryUsageInBytes; });
+    state.placed.forEach(p => { if (p.tileset && !p.tileset.isDestroyed()) b += p.tileset.totalMemoryUsageInBytes; });
+    if (state.ghost?.tileset && !state.ghost.tileset.isDestroyed()) b += state.ghost.tileset.totalMemoryUsageInBytes;
+    return b / MB;
+  }
+  // メモリメーター：使用量と予算を表示。予算に近づくと黄色、超えると赤
+  function updateMemMeter(){
+    const used = usedMB(), budget = budgetMB(), ratio = used / budget;
+    $('memText').textContent = `${Math.round(used).toLocaleString()} / ${Math.round(budget).toLocaleString()} MB`;
+    $('memFill').style.width = Math.min(100, ratio * 100) + '%';
+    $('memFill').style.background = ratio < 0.7 ? 'var(--ok)' : ratio < 1 ? '#e0a800' : '#d9534f';
+    $('memBtn').style.fontWeight = ratio >= 1 ? '700' : '';
+  }
+  setInterval(updateMemMeter, 2000);
+
+  // 「メモリを空ける」：画面を止めずに、いま見えていない部分のデータを全部捨てる
+  async function freeMemory(){
+    const before = usedMB();
+    $('memBtn').disabled = true; $('memBtn').textContent = '🧹 空けています…';
+    if (!state.placing && state.ghost?.tileset){ scene.primitives.remove(state.ghost.tileset); state.ghost = null; } // 使っていない配置用の建物
+    updateAreas();                                                // 画面の外の区を外す
+    state.loaded.forEach(r => r.tileset?.trimLoadedTiles());      // 見えていない部分の建物データを捨てる
+    state.placed.forEach(p => p.tileset?.trimLoadedTiles?.());
+    const keep = scene.globe.tileCacheSize;                       // 地面の写真・地形のキャッシュもいったん最小に
+    scene.globe.tileCacheSize = 0;
+    await new Promise(r => setTimeout(r, 600));                   // 捨て終わるのを少し待つ
+    const after = usedMB();                                       // （新しい読み込みが始まる前に測る）
+    scene.globe.tileCacheSize = keep;
+    updateMemMeter();
+    $('memBtn').disabled = false; $('memBtn').textContent = '🧹 メモリを空ける';
+    const freed = before - after;
+    const i = RANGES.indexOf(rangeKm());
+    const hint = i < RANGES.length - 1 ? `もっと減らしたいときは、3Dの範囲を「${rangeLabel(RANGES[i + 1])}」以下にしてください。` : '';
+    toast(freed >= 20
+      ? `メモリを空けました：${Math.round(before).toLocaleString()}MB → ${Math.round(after).toLocaleString()}MB（約${Math.round(freed).toLocaleString()}MB）`
+      : `いまは画面に映っている建物の分だけを使っていて、空けられる分はありませんでした。${hint}`, 5000);
+  }
+
   // 予算の配分：画面の中心の区に55%、残りをほかの区で分ける
   function assignBudgets(){
     const recs = [...state.loaded.values()].filter(r => r.tileset);
     if (!recs.length) return;
     // 「3Dで表示する範囲」をせまくしたら、そのぶん使うメモリも減らす（せまいほど軽くなる）
     // （小さくしすぎると範囲の中のビルが欠けるので、欠けない程度に）
-    const rangeMB = { 0.5: 640, 1: 1024, 1.5: 1280 }[rangeKm()] ?? Infinity;
-    const total = Math.min(memBudgetMB(), rangeMB) * MB;
+    const total = budgetMB() * MB;
     let mains = recs.filter(r => r.isMain);
     if (!mains.length) mains = [recs[0]];
     const others = recs.filter(r => !mains.includes(r));
-    const mainTotal = others.length ? total * 0.55 : total;
+    // 画面の中心の区に70%、ほかの区に30%。上限を少し超えても、表示に必要な分は読み込める
+    // 「はみ出し枠」をつけて、捨てて読み直すくり返し（ちらつき）が起きないようにする
+    const mainTotal = others.length ? total * 0.7 : total;
     recs.forEach(r => {
-      const share = mains.includes(r) ? mainTotal / mains.length : total * 0.45 / others.length;
+      const share = mains.includes(r) ? mainTotal / mains.length : total * 0.3 / others.length;
       r.tileset.cacheBytes = share;
-      r.tileset.maximumCacheOverflowBytes = share * 0.5;
+      r.tileset.maximumCacheOverflowBytes = total * 0.6;
     });
   }
   scene.globe.tileCacheSize = 60; // 地面の写真のキャッシュも少し控えめに（標準は100）
-  // 予算を超えている区は、見えていない部分のデータを5秒ごとに捨ててメモリを空ける
-  setInterval(() => state.loaded.forEach(rec => {
-    const t = rec.tileset;
-    if (t && t.totalMemoryUsageInBytes > t.cacheBytes) t.trimLoadedTiles();
-  }), 5000);
+  // （以前はここで5秒ごとに不要なデータを捨てていたが、表示中のビルまで読み直しになり
+  //   ちらつきの原因になったのでやめた。不要なデータはカメラを止めたときに捨てる）
   state.quality = store.get('quality') === 'high' ? 'high' : 'standard';
   scene.shadowMap.softShadows = true;
   scene.shadowMap.size = 2048;
@@ -831,7 +987,7 @@
 
   function renderSel(){
     const s = state.sel, el = $('selCard');
-    if (!s){ el.innerHTML = ''; $('placeBtn').disabled = true; return; }
+    if (!s){ el.innerHTML = ''; $('placeBtn').disabled = true; updateFab(); return; }
     const xs = s.foot.map(p => p[0]), ys = s.foot.map(p => p[1]);
     const w = xs.length ? Math.max(...xs) - Math.min(...xs) + s.footStep : null;
     const d = ys.length ? Math.max(...ys) - Math.min(...ys) + s.footStep : null;
@@ -850,7 +1006,7 @@
       <div style="margin-top:8px"><button class="small" id="clearSel">選択を解除</button></div>
     </div>`;
     $('clearSel').onclick = () => { setPlacing(false); state.sel = null; refreshStyles(); renderSel(); updateAreas(); };
-    $('placeBtn').disabled = false;
+    $('placeBtn').disabled = false; updateFab();
   }
 
   // ---------- STEP2: 検索 ----------
@@ -923,50 +1079,106 @@
     return ts;
   }
 
+  // 配置中の建物（半透明）を、地面の位置 cart に動かす。向きは「向き」の値のまま
+  function moveGhost(cart){
+    if (!cart || !state.ghost?.tileset) { if (cart) state.ghostCart = cart; return; }
+    state.ghostCart = cart;
+    const rot = +$('rot').value;
+    const h = footGround(cart, state.sel.foot, rot) ?? cart.height;
+    state.ghost.tileset.modelMatrix = placementMatrix(cart, rot, h);
+    state.ghost.tileset.show = true;
+  }
+  const screenCenter = () => new C.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2);
+
+  // 配置中は、指（マウス）のなぞりで建物を動かすため、カメラの移動・回転・傾きを止める（2本指ズームだけ使える）
+  const ctrlSave = {};
+  function lockCamera(lock){
+    ['enableTranslate', 'enableRotate', 'enableTilt', 'enableLook'].forEach(k => {
+      if (lock){ ctrlSave[k] = ctrl[k]; ctrl[k] = false; } else if (k in ctrlSave) ctrl[k] = ctrlSave[k];
+    });
+  }
+
   async function setPlacing(on){
     if (on && !state.sel) return;
     state.placing = on;
+    document.body.classList.toggle('placing', on);
     $('placeBtn').classList.toggle('active', on);
     $('placeBtn').textContent = on ? '配置モード中（もう一度押すと終了）' : '地図をクリックして置く';
     $('modeBanner').style.display = on ? 'block' : 'none';
+    $('placeBar').style.display = on ? 'block' : 'none';
+    updateFab();
+    lockCamera(on);
     scene.canvas.style.cursor = on ? 'crosshair' : '';
+    if (on && isSmall()) setPanel(false); // スマホでは地図を大きくする
     if (!on && state.ghost){ scene.primitives.remove(state.ghost.tileset); state.ghost = null; }
     if (on && !state.ghost){
       const g = { tileset: null, sel: state.sel };
       state.ghost = g;
+      if (!state.ghostCart) state.ghostCart = pickGround(screenCenter()); // 最初は画面のまん中に出す
       try { g.tileset = await makeCopy(state.sel, 0.6); } catch (e) { console.warn(e); toast('建物データの読み込みに失敗しました'); }
-      if (state.ghost !== g && g.tileset) scene.primitives.remove(g.tileset);
+      if (state.ghost !== g && g.tileset){ scene.primitives.remove(g.tileset); return; }
+      moveGhost(state.ghostCart || pickGround(screenCenter()));
     }
   }
-  $('placeBtn').onclick = () => setPlacing(!state.placing);
+  // 「ビルを置く」ボタンは、建物を選んでいて配置中でないときだけ出す
+  function updateFab(){ $('fabPlace').style.display = state.sel && !state.placing ? 'block' : 'none'; }
+  $('fabPlace').onclick = () => { state.ghostCart = null; setPlacing(true); };
+  $('pbCancel').onclick = () => setPlacing(false);
+  $('pbOk').onclick = () => { if (state.ghostCart) placeAt(state.ghostCart, { keepPlacing: false }); };
+  const turn = d => { $('rot').value = (+$('rot').value + d + 360) % 360; $('rotVal').textContent = $('rot').value + '°'; moveGhost(state.ghostCart); };
+  $('pbRotL').onclick = () => turn(-15);
+  $('pbRotR').onclick = () => turn(15);
+  $('placeBtn').onclick = () => { state.ghostCart = null; setPlacing(!state.placing); };
   document.addEventListener('keydown', e => { if (e.key === 'Escape') setPlacing(false); });
-  $('rot').oninput = () => { $('rotVal').textContent = $('rot').value + '°'; };
+  $('rot').oninput = () => { $('rotVal').textContent = $('rot').value + '°'; moveGhost(state.ghostCart); };
+
+  // 指（マウス）でなぞって建物を動かす。2本指のときはズームなので動かさない
+  const pointers = new Map();
+  let lastPointerType = 'mouse', dragRaf = 0;
+  const canvasPos = e => { const r = scene.canvas.getBoundingClientRect(); return new C.Cartesian2(e.clientX - r.left, e.clientY - r.top); };
+  function dragTo(e){
+    cancelAnimationFrame(dragRaf);
+    const p = canvasPos(e);
+    dragRaf = requestAnimationFrame(() => moveGhost(pickGround(p)));
+  }
+  scene.canvas.addEventListener('pointerdown', e => {
+    lastPointerType = e.pointerType;
+    pointers.set(e.pointerId, e);
+    if (state.placing && pointers.size === 1 && e.button === 0) dragTo(e);
+  });
+  scene.canvas.addEventListener('pointermove', e => {
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, e);
+    if (state.placing && pointers.size === 1 && pointers.has(e.pointerId)) dragTo(e);
+  });
+  const up = e => pointers.delete(e.pointerId);
+  scene.canvas.addEventListener('pointerup', up);
+  scene.canvas.addEventListener('pointercancel', up);
+  scene.canvas.addEventListener('pointerleave', up);
 
   const handler = new C.ScreenSpaceEventHandler(scene.canvas);
   let moveRaf = 0, lastMove = null;
   handler.setInputAction(m => {
-    if (!state.placing || !state.ghost?.tileset) return;
+    // パソコンのマウス：ボタンを押していなくても、カーソルに建物がついてくる
+    if (!state.placing || !state.ghost?.tileset || lastPointerType !== 'mouse') return;
     lastMove = m.endPosition;
     cancelAnimationFrame(moveRaf);
-    moveRaf = requestAnimationFrame(() => {
-      const cart = pickGround(lastMove);
-      if (!cart || !state.ghost?.tileset) return;
-      const rot = +$('rot').value;
-      const h = footGround(cart, state.sel.foot, rot) ?? cart.height;
-      state.ghost.tileset.modelMatrix = placementMatrix(cart, rot, h);
-      state.ghost.tileset.show = true;
-    });
+    moveRaf = requestAnimationFrame(() => moveGhost(pickGround(lastMove)));
   }, C.ScreenSpaceEventType.MOUSE_MOVE);
 
   handler.setInputAction(async click => {
-    if (state.placing) return place(click.position);
+    if (state.placing){
+      // 指（タッチ）のときは、タップしただけでは置かない（動かすだけ）。「ここに置く」で確定
+      if (lastPointerType !== 'mouse') return;
+      return place(click.position); // マウスはクリックで置ける（続けて置ける）
+    }
     const f = scene.pick(click.position);
     if (f instanceof C.Cesium3DTileFeature) return selectFeature(f, click.position);
     if (viewer.camera.positionCartographic.height > 20000) return toast('もっとズームしてから建物をクリックしてください');
     toast('そこには建物がありません（PLATEAUの3D建物をクリックしてください）');
   }, C.ScreenSpaceEventType.LEFT_CLICK);
 
-  async function place(pos){
+  function place(pos){ const cart = pickGround(pos); if (cart) return placeAt(cart, { keepPlacing: true }); }
+  async function placeAt(destCart, opts = {}){
     const g = state.ghost;
     if (!g?.tileset) return toast('建物を読み込み中です…');
     if (!state.premium){
@@ -974,7 +1186,7 @@
       if (u.n >= FREE_LIMIT){ setPlacing(false); openModal(); return toast('無料プランの今日の配置回数を使い切りました'); }
       u.n++; store.set('usage', JSON.stringify(u));
     }
-    const destCart = pickGround(pos); if (!destCart) return;
+    if (!destCart) return;
     const rot = +$('rot').value;
     const destH = footGround(destCart, state.sel.foot, rot) ?? destCart.height;
     const m = placementMatrix(destCart, rot, destH);
@@ -1003,8 +1215,15 @@
     }
     item.hid = [...hid];
     refreshStyles(); renderPlaced(); renderPlan(); saveState();
-    toast('置きました！ もう一度クリックすると、さらに置けます');
-    if (state.placing){ state.placing = false; setPlacing(true); }
+    if (opts.keepPlacing && state.placing){
+      // マウス：続けてクリックすれば、さらに置ける
+      toast('置きました！ もう一度クリックすると、さらに置けます');
+      state.placing = false; setPlacing(true);
+    } else {
+      // 「ここに置く」ボタン：配置を終わる。また置くときは「ビルを置く」
+      setPlacing(false);
+      toast('置きました！ また置くときは「📍 ビルを置く」を押してください');
+    }
   }
 
   function renderPlaced(){
@@ -1165,6 +1384,25 @@
 
   // 見た目がおかしいときに押す「表示を直す」ボタン（置いた建物と視点はそのまま）
   $('fixBtn').onclick = () => saveAndReload('表示を立て直しています…');
+  $('memBtn').onclick = freeMemory;
+
+  // ---------- スマホ：メニューのたたみ・横向き ----------
+  const landscapeSmall = () => matchMedia('(orientation: landscape) and (max-height: 520px)').matches;
+  function isSmall(){ return landscapeSmall() || matchMedia('(max-width: 760px)').matches; }
+  function setPanel(open){
+    $('app').classList.toggle('collapsed', !open);
+    $('panelToggle').textContent = open ? (landscapeSmall() ? '◀ メニューを隠す' : '▼ メニューを隠す') : '☰ メニュー';
+    setTimeout(() => viewer.resize(), 250);
+  }
+  $('panelToggle').onclick = () => setPanel($('app').classList.contains('collapsed'));
+  addEventListener('resize', () => setPanel(!$('app').classList.contains('collapsed'))); // 向きが変わったら文字を直す
+  setPanel(true);
+  // 縦画面の案内：全画面にして横向きに固定（対応しているスマホのみ。iPhoneは手で横向きに）
+  $('goLandscape').onclick = async () => {
+    try { await document.documentElement.requestFullscreen(); } catch {}
+    try { await screen.orientation.lock('landscape'); } catch { toast('スマホを横向きにしてください（画面の自動回転をオンに）', 4000); }
+  };
+  $('stayPortrait').onclick = () => document.body.classList.add('portraitOk');
 
   // 画質ボタン
   $('qStd').onclick = () => setQuality('standard');
