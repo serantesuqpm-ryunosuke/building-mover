@@ -15,7 +15,9 @@
 // CPU内蔵グラフィックのパソコンやスマホではメモリが足りず、ビルが出たり消えたり（ちらつき）・落ちる原因になる。
 // 東京のデータ（2048×2048）はそのまま。上限を超える大きな写真だけを縮める。
 (() => {
-  const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  // iPhone・iPad（SafariやiPhoneのChromeも中身はSafari）。iPadはパソコンのふりをするので、タッチの有無でも見分ける
+  window.__dkbIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const mobile = window.__dkbIOS || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   let gpu = '';
   try {
     const gl = document.createElement('canvas').getContext('webgl');
@@ -29,18 +31,50 @@
   const original = window.createImageBitmap && window.createImageBitmap.bind(window);
   if (!original || !window.__dkbMaxTex) return;
   window.__dkbShrunk = 0;
-  window.createImageBitmap = async function (src, ...args){
-    const bmp = await original(src, ...args);
-    const max = window.__dkbMaxTex;
-    if (max && (bmp.width > max || bmp.height > max)){
-      const s = max / Math.max(bmp.width, bmp.height);
+  // 大きな画像を max 以下に縮める（ImageBitmap・画像・キャンバスのどれでも）。縮めた結果を返す
+  window.__dkbShrink = async function (img){
+    const max = window.__dkbMaxTex, w = img.width || img.naturalWidth, h = img.height || img.naturalHeight;
+    if (!max || !w || (w <= max && h <= max)) return img;
+    const s = max / Math.max(w, h), nw = Math.round(w * s), nh = Math.round(h * s);
+    let small = null;
+    if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap){
       // 2回目は大きさを変えるだけ（上下反転などは1回目ですでに済んでいる）
-      const small = await original(bmp, { resizeWidth: Math.round(bmp.width * s), resizeHeight: Math.round(bmp.height * s), resizeQuality: 'high' });
-      bmp.close(); window.__dkbShrunk++;
-      return small;
+      try { small = await original(img, { resizeWidth: nw, resizeHeight: nh, resizeQuality: 'high' }); } catch {}
+      if (small && small.width !== nw) { small.close?.(); small = null; } // 大きさを変えられないブラウザ（Safariなど）
     }
-    return bmp;
+    if (!small){
+      // キャンバスに小さく描き直す（どのブラウザでも使える方法）
+      const c = document.createElement('canvas'); c.width = nw; c.height = nh;
+      c.getContext('2d').drawImage(img, 0, 0, nw, nh);
+      small = c;
+    }
+    if (img.close) img.close();
+    window.__dkbShrunk++;
+    return small;
   };
+  window.createImageBitmap = async function (src, ...args){
+    const out = await window.__dkbShrink(await original(src, ...args));
+    return out instanceof HTMLCanvasElement ? original(out) : out; // 受け取る側はImageBitmapを期待しているので戻す
+  };
+})();
+
+// ---------- エラーを画面に出す（スマホで原因を調べられるように） ----------
+(() => {
+  let shown = 0;
+  function show(msg){
+    if (shown++ > 2) return;
+    const box = document.getElementById('errBox') || (() => {
+      const b = document.createElement('div'); b.id = 'errBox';
+      b.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99;background:#fff3f3;color:#a00;border:1px solid #f0b4b4;border-radius:10px;padding:8px 10px;font:12px/1.5 sans-serif;max-height:40vh;overflow:auto';
+      b.innerHTML = '<b>エラーが起きました</b>（この画面をスクリーンショットして送ってください）<button style="float:right" onclick="this.parentNode.remove()">閉じる</button><div></div>';
+      (document.body || document.documentElement).appendChild(b); return b;
+    })();
+    box.lastChild.insertAdjacentText('beforeend', '・' + String(msg).slice(0, 300) + '\n');
+    box.lastChild.style.whiteSpace = 'pre-wrap';
+  }
+  window.__dkbShowError = show;
+  addEventListener('error', e => show((e.message || 'エラー') + (e.filename ? ` (${e.filename.split('/').pop()}:${e.lineno})` : '')));
+  addEventListener('unhandledrejection', e => show('処理の失敗: ' + (e.reason?.message || e.reason)));
 })();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Cesium.js"></script>
@@ -328,6 +362,29 @@
     set(k, v){ try { localStorage.setItem('dkb_' + k, v); } catch {} },
   };
   const $ = id => document.getElementById(id);
+
+  // ---------- 強制終了の検知（iPhoneのSafariは、メモリを使いすぎたページを何も知らせずに閉じて読み込み直す） ----------
+  // 表示中は「動いている」印を残し、ふつうに閉じたり裏に回ったりしたら消す。
+  // 次に開いたとき印が残っていたら＝前回は途中で強制終了された → 使うメモリと3Dの範囲を自動で減らす
+  let crashedLastTime = false;
+  try {
+    const alive = Number(localStorage.getItem('dkb_alive') || 0);
+    if (alive && Date.now() - alive < 10 * 60 * 1000){
+      crashedLastTime = true;
+      const before = Math.max(256, Math.min(window.__dkbIOS ? 512 : 1536, Number(store.get('memBudget')) || (window.__dkbIOS ? 512 : 1536)));
+      store.set('memBudget', String(Math.max(256, Math.round(before / 2))));
+      const order = ['inf', '1.5', '1', '0.5'], cur = store.get('range3dKm');
+      const i = order.indexOf(cur);
+      if (i >= 0 && i < order.length - 1) store.set('range3dKm', order[i + 1]);
+      store.set('quality', 'standard');
+    }
+  } catch {}
+  const markAlive = () => { try { localStorage.setItem('dkb_alive', String(Date.now())); } catch {} };
+  const markClosed = () => { try { localStorage.removeItem('dkb_alive'); } catch {} };
+  markAlive(); setInterval(() => { if (document.visibilityState === 'visible') markAlive(); }, 20000);
+  addEventListener('pagehide', markClosed);
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' ? markClosed() : markAlive());
+
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
   const fmt = n => Number(n).toLocaleString('ja-JP', { maximumFractionDigits: 1 });
   function toast(msg, ms = 2800){
@@ -437,6 +494,15 @@
     showRenderLoopErrors: false, // エラー画面で止めず、下の自動復旧で立て直す
   });
   window._viewer = viewer; // デバッグ用
+  // Safari（iPhone）は画像を createImageBitmap ではなく普通の画像として読み込むことがあるので、そちらでも大きな外壁写真を縮める
+  if (window.__dkbMaxTex && window.__dkbShrink){
+    const origFetchImage = C.Resource.prototype.fetchImage;
+    C.Resource.prototype.fetchImage = function (options){
+      const p = origFetchImage.call(this, options);
+      if (!p || !p.then) return p; // 混雑中で後回しのときはそのまま
+      return p.then(img => (img && !(typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap)) ? window.__dkbShrink(img) : img);
+    };
+  }
   const scene = viewer.scene;
   scene.globe.depthTestAgainstTerrain = true; // 山の向こう側や斜面に埋まった部分は隠れる
   // 月は表示しない（新月の日は、月の暗い面が太陽のそばに「黒い点」として映ってしまうため）
@@ -453,9 +519,11 @@
   // ---------- メモリの節約 ----------
   // 3D建物に使ってよいメモリの「予算」。表示が落ちたことがあれば、自動で半分ずつ減らす（1536MB → 768MB → 384MB）
   const MB = 1024 * 1024;
-  const memBudgetMB = () => Math.max(384, Math.min(1536, Number(store.get('memBudget')) || 1536));
+  // iPhone・iPadは1ページが使えるメモリの上限がきびしい（超えるとSafariがページを強制的に読み込み直す）ので、最初から少なめ
+  const deviceCapMB = window.__dkbIOS ? 512 : 1536;
+  const memBudgetMB = () => Math.max(256, Math.min(deviceCapMB, Number(store.get('memBudget')) || deviceCapMB));
   // 同時に読み込む区の数も予算に合わせる（画面に映っている区のうち、中心に近い順）
-  const maxAreas = () => memBudgetMB() >= 1000 ? 4 : memBudgetMB() >= 700 ? 3 : 2;
+  const maxAreas = () => window.__dkbIOS ? 2 : memBudgetMB() >= 1000 ? 4 : memBudgetMB() >= 700 ? 3 : 2;
   // 建物データの読み込み方
   const tileOptions = () => ({
     maximumScreenSpaceError: SSE(),
@@ -534,10 +602,10 @@
       r.tileset.maximumCacheOverflowBytes = total * 0.6;
     });
   }
-  scene.globe.tileCacheSize = 60; // 地面の写真のキャッシュも少し控えめに（標準は100）
+  scene.globe.tileCacheSize = window.__dkbIOS ? 30 : 60; // 地面の写真のキャッシュも控えめに（標準は100）
   // （以前はここで5秒ごとに不要なデータを捨てていたが、表示中のビルまで読み直しになり
   //   ちらつきの原因になったのでやめた。不要なデータはカメラを止めたときに捨てる）
-  state.quality = store.get('quality') === 'high' ? 'high' : 'standard';
+  state.quality = store.get('quality') === 'high' && !window.__dkbIOS ? 'high' : 'standard';
   scene.shadowMap.softShadows = true;
   scene.shadowMap.size = 2048;
   scene.shadowMap.darkness = 0.45;
@@ -586,6 +654,7 @@
     } catch {}
     // 専用のグラフィックボード（メモリを別に持っていて強い）かどうか
     const dedicated = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*RX|Radeon\s*Pro|Arc\s*A\d/i.test(gpu);
+    if (window.__dkbIOS) return { km: 0.5, reason: 'iPhone・iPad（メモリの制限がきびしいので軽め）' };
     if (mobile) return { km: 0.5, reason: 'スマホ・タブレット' };
     if (mem <= 4 || cores <= 4) return { km: 1, reason: 'メモリやCPUが少なめのパソコン' };
     if (dedicated && mem >= 8) return { km: Infinity, reason: 'グラフィックボード付きの高性能なパソコン' };
@@ -666,6 +735,7 @@
 
   function setQuality(q){
     if (state.quality === q) return;
+    if (q === 'high' && window.__dkbIOS) return toast('iPhone・iPadでは、メモリが足りなくなるため高画質は使えません', 4000);
     state.quality = q; store.set('quality', q); applyQuality(); updateAreas();
     toast(q === 'high' ? '高画質にしました（読み込みに少し時間がかかります）' : '標準画質にしました');
   }
@@ -855,13 +925,15 @@
   function hiddenIds(){
     const s = new Set();
     state.placed.forEach(p => p.hid.forEach(id => s.add(id)));
-    if (state.ghost?.hideSource && state.sel) s.add(state.sel.gmlId);
+    if (state.ghost?.hideSource && state.sel) state.sel.gmlIds.forEach(id => s.add(id));
     return s;
   }
   const q = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+  // 「このIDのどれか」を表す表示条件（まとめた建物は複数のIDを持つ）
+  const idsExpr = ids => ids.map(id => '${gml_id} === ' + q(id)).join(' || ');
   function refreshStyles(){
     const hid = [...hiddenIds()].map(id => ['${gml_id} === ' + q(id), 'false']);
-    const color = state.sel ? [['${gml_id} === ' + q(state.sel.gmlId), "color('#ffd400')"]] : [];
+    const color = state.sel ? state.sel.gmlIds.map(id => ['${gml_id} === ' + q(id), "color('#ffd400')"]) : [];
     state.loaded.forEach(rec => {
       if (!rec.tileset) return;
       rec.tileset.style = new C.Cesium3DTileStyle({
@@ -963,7 +1035,7 @@
     else { base = tileMin; if (isFinite(sv.top) && mH > 0) base = Math.max(tileMin, sv.top - mH); baseSrc = 'tile'; }
     const modelH = isFinite(sv.top) ? sv.top - base : null; // 3Dモデルを実際に測った高さ
     state.sel = {
-      gmlId, areaCode: rec.area.c, areaName: rec.area.n, lod: rec.area.l,
+      gmlId, gmlIds: [gmlId], areaCode: rec.area.c, areaName: rec.area.n, lod: rec.area.l,
       name: prop(feature, 'gml:name', '名称') || '',
       usage: prop(feature, 'bldg:usage', '用途') || '',
       address: prop(feature, 'bldg:address', '住所') || '',
@@ -985,6 +1057,109 @@
     if (state.placing) { setPlacing(false); }
   }
 
+  // ---------- つながっている建物をまとめて1つの建物にする ----------
+  // PLATEAUでは、名古屋駅（JRセントラルタワーズ）のような大きな建物が、塔・低層部・駅舎などの
+  // 別々の建物として登録されていて、まとめる情報もない。そこで「すき間なく続いている建物」を
+  // 8m間隔で真上から光線を当ててたどり、ひとかたまりの建物として選び直す。
+  async function groupConnected(){
+    const s = state.sel;
+    if (!s || s.grouping) return;
+    s.grouping = true; renderSel();
+    const G = 8, MAXC = 3000, R = 450;                 // 格子の間隔（m）・調べる数の上限・最大半径（m）
+    const c0 = C.Cartographic.fromCartesian(s.anchor);
+    const enu = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromRadians(c0.longitude, c0.latitude, 0));
+    const down = C.Cartesian3.negate(C.Ellipsoid.WGS84.geodeticSurfaceNormal(C.Cartesian3.fromRadians(c0.longitude, c0.latitude, 0), new C.Cartesian3()), new C.Cartesian3());
+    const up = C.Cartesian3.negate(down, new C.Cartesian3());
+    const at = (x, y, h) => C.Cartesian3.add(C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(x, y, 0), new C.Cartesian3()),
+      C.Cartesian3.multiplyByScalar(down, -h, new C.Cartesian3()), new C.Cartesian3());
+    const seen = new Set(), queue = [];
+    const push = (i, j) => { const k = i + ',' + j; if (!seen.has(k)){ seen.add(k); queue.push([i, j]); } };
+    s.foot.forEach(([x, y]) => push(Math.round(x / G), Math.round(y / G)));
+    const ids = new Map(), cells = [], tilesets = new Set();
+    let top = -Infinity, n = 0;
+    while (queue.length && n < MAXC){
+      // 少しずつ調べて、そのたびに画面を動かす（固まらないように）
+      withoutGlobe(() => {
+        for (let b = 0; b < 80 && queue.length && n < MAXC; b++){
+          const [i, j] = queue.shift(); n++;
+          const x = i * G, y = j * G;
+          if (Math.hypot(x, y) > R) continue;
+          const hit = scene.pickFromRay(new C.Ray(at(x, y, 9000), down));
+          const f = hit?.object;
+          if (!(f instanceof C.Cesium3DTileFeature) || !f.tileset._dkbArea || !hit.position) continue; // 建物がない＝すき間
+          const id = f.getProperty('gml_id'); if (!id) continue;
+          const area = f.tileset._dkbArea;
+          if (!ids.has(id)) ids.set(id, { name: f.getProperty('gml:name'), h: Number(f.getProperty('bldg:measuredHeight')) || 0 });
+          tilesets.add(f.tileset);
+          top = Math.max(top, C.Cartographic.fromCartesian(hit.position).height + area.offset);
+          cells.push([x, y, area.offset]);
+          push(i + 1, j); push(i - 1, j); push(i, j + 1); push(i, j - 1);
+        }
+      });
+      status(`つながっている建物を探しています…（${ids.size}棟）`);
+      await new Promise(r => setTimeout(r, 0));
+    }
+    s.grouping = false;
+    if (ids.size <= 1){ renderSel(); updateStatus(); return toast('この建物とつながっている建物はありませんでした'); }
+    // 底の高さ：いくつかの場所で真下から光線を当て、いちばん低い底を建物全体の底にする
+    let bottom = Infinity;
+    withoutGlobe(() => cells.forEach(([x, y, off], k) => {
+      if (k % 3) return;
+      const hit = scene.pickFromRay(new C.Ray(at(x, y, -2000), up));
+      const f = hit?.object;
+      if (f instanceof C.Cesium3DTileFeature && ids.has(f.getProperty('gml_id')) && hit.position)
+        bottom = Math.min(bottom, C.Cartographic.fromCartesian(hit.position).height + off);
+    }));
+    // まとめた建物の中心・足あと・使うデータ（タイル）を作り直す
+    let cx = 0, cy = 0; cells.forEach(([x, y]) => { cx += x; cy += y; }); cx /= cells.length; cy /= cells.length;
+    const center = C.Cartographic.fromCartesian(C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(cx, cy, 0), new C.Cartesian3()));
+    const foot = cells.map(([x, y]) => [x - cx, y - cy]);
+    const base = isFinite(bottom) ? bottom : C.Cartographic.fromCartesian(s.anchor).height;
+    const rect = footRect(center, foot, G);
+    const pieces = [];
+    tilesets.forEach(ts => finestTiles(ts.root, rect).forEach(t => {
+      const url = tileUrl(t); if (url && !pieces.some(p => p.url === url)) pieces.push({ url, bv: t._header.boundingVolume });
+    }));
+    const parts = [...ids.values()].sort((a, b) => b.h - a.h);
+    s.single = s.single || { ...s, single: null };               // 「1棟だけに戻す」用
+    Object.assign(s, {
+      gmlIds: [...ids.keys()], grouped: true,
+      name: (parts.find(p => p.name)?.name || s.name || '建物') ,
+      height: isFinite(top) ? top - base : s.height, modelH: isFinite(top) ? top - base : s.modelH,
+      attrH: parts[0].h || null, storeys: null, area: null,
+      anchor: C.Cartesian3.fromRadians(center.longitude, center.latitude, base),
+      foot, footStep: G, pieces: pieces.length ? pieces : s.pieces,
+    });
+    refreshStyles(); renderSel(); updateStatus();
+    toast(`${ids.size}棟をまとめて、1つの建物にしました`);
+  }
+  // まとめた建物の調整：黄色の建物をタップ＝外す、ほかの建物をタップ＝加える
+  function toggleGroupPart(f, pos){
+    const s = state.sel, id = f.getProperty('gml_id');
+    if (!id) return;
+    if (s.gmlIds.includes(id)){
+      if (s.gmlIds.length <= 1) return toast('最後の1棟は外せません（「選択を解除」で選び直せます）');
+      s.gmlIds = s.gmlIds.filter(x => x !== id);
+      toast(`1棟外しました（${s.gmlIds.length}棟）`);
+    } else {
+      s.gmlIds = [...s.gmlIds, id];
+      // 加えた建物のデータ（タイル）もコピーに含める
+      const p = scene.pickPosition(pos);
+      if (p){
+        const c = C.Cartographic.fromCartesian(p), d = 100 / 6378137; // タップした所のまわり約100m（ラジアン）
+        finestTiles(f.tileset.root, [c.longitude - d, c.latitude - d, c.longitude + d, c.latitude + d]).forEach(t => {
+          const url = tileUrl(t); if (url && !s.pieces.some(x => x.url === url)) s.pieces.push({ url, bv: t._header.boundingVolume });
+        });
+      }
+      toast(`1棟加えました（${s.gmlIds.length}棟）`);
+    }
+    refreshStyles(); renderSel();
+  }
+  function ungroup(){
+    const s = state.sel; if (!s?.single) return;
+    state.sel = s.single; refreshStyles(); renderSel();
+  }
+
   function renderSel(){
     const s = state.sel, el = $('selCard');
     if (!s){ el.innerHTML = ''; $('placeBtn').disabled = true; updateFab(); return; }
@@ -992,7 +1167,7 @@
     const w = xs.length ? Math.max(...xs) - Math.min(...xs) + s.footStep : null;
     const d = ys.length ? Math.max(...ys) - Math.min(...ys) + s.footStep : null;
     el.innerHTML = `<div class="card">
-      <div class="name">${esc(s.name || s.usage || '選択した建物')}</div>
+      <div class="name">${esc(s.name || s.usage || '選択した建物')}${s.grouped ? `<span style="font-size:11px;color:var(--accent)"> ほか（${s.gmlIds.length}棟をまとめた建物）</span>` : ''}</div>
       <div class="grid">
         <span>高さ</span><span><b>${s.height ? fmt(s.height) + ' m' : '—'}</b>${s.modelH ? '（3Dモデルを実測）' : '（PLATEAU記載値）'}</span>
         ${s.modelH && s.attrH ? `<span>記載値</span><span>${fmt(s.attrH)} m（PLATEAUの属性データ）${Math.abs(s.attrH - s.modelH) > 3 ? '<br><span style="color:var(--sub)">※記載値は航空レーザー測量の代表値で、屋上設備やアンテナを含まないことがあります。置かれる建物は3Dモデルの形そのままです。</span>' : ''}</span>` : ''}
@@ -1003,9 +1178,17 @@
         <span>データ</span><span>${esc(s.areaName)}（LOD${s.lod}）</span>
       </div>
       <span class="lock">🔒 形・高さ・テクスチャはPLATEAUのまま固定</span>
-      <div style="margin-top:8px"><button class="small" id="clearSel">選択を解除</button></div>
+      ${s.grouped ? '<p class="help" style="margin:6px 0 0">黄色の建物をタップすると外せます。ほかの建物をタップすると加えられます。</p>' : ''}
+      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+        ${s.grouping ? '<button class="small" disabled>🧩 探しています…</button>'
+          : s.grouped ? '<button class="small" id="ungroupBtn">1棟だけに戻す</button>'
+          : '<button class="small" id="groupBtn" title="駅ビルのように、いくつかの建物に分かれて登録されている建物を、ひとつの建物としてまとめて選びます">🧩 つながっている建物もまとめる</button>'}
+        <button class="small" id="clearSel">選択を解除</button>
+      </div>
     </div>`;
     $('clearSel').onclick = () => { setPlacing(false); state.sel = null; refreshStyles(); renderSel(); updateAreas(); };
+    if ($('groupBtn')) $('groupBtn').onclick = groupConnected;
+    if ($('ungroupBtn')) $('ungroupBtn').onclick = ungroup;
     $('placeBtn').disabled = false; updateFab();
   }
 
@@ -1071,7 +1254,7 @@
   async function makeCopy(sel, alpha){
     const ts = await loadCopy(sel.pieces);
     ts.style = new C.Cesium3DTileStyle({
-      show: '${gml_id} === ' + q(sel.gmlId),
+      show: idsExpr(sel.gmlIds),
       color: alpha < 1 ? `color('#ffffff', ${alpha})` : "color('white')",
     });
     ts.show = false;
@@ -1172,6 +1355,7 @@
       return place(click.position); // マウスはクリックで置ける（続けて置ける）
     }
     const f = scene.pick(click.position);
+    if (f instanceof C.Cesium3DTileFeature && state.sel?.grouped && f.tileset._dkbArea) return toggleGroupPart(f, click.position);
     if (f instanceof C.Cesium3DTileFeature) return selectFeature(f, click.position);
     if (viewer.camera.positionCartographic.height > 20000) return toast('もっとズームしてから建物をクリックしてください');
     toast('そこには建物がありません（PLATEAUの3D建物をクリックしてください）');
@@ -1191,26 +1375,28 @@
     const destH = footGround(destCart, state.sel.foot, rot) ?? destCart.height;
     const m = placementMatrix(destCart, rot, destH);
     const ts = g.tileset; ts.modelMatrix = m; ts.show = true;
-    ts.style = new C.Cesium3DTileStyle({ show: '${gml_id} === ' + q(state.sel.gmlId), color: "color('white')" });
+    ts.style = new C.Cesium3DTileStyle({ show: idsExpr(state.sel.gmlIds), color: "color('white')" });
     state.ghost = null;
 
     const hid = new Set();
-    if ($('moveMode').checked) hid.add(state.sel.gmlId);
+    if ($('moveMode').checked) state.sel.gmlIds.forEach(id => hid.add(id));
     const item = { tileset: ts, name: state.sel.name || state.sel.usage || '建物', height: state.sel.height,
       dest: C.Cartesian3.fromRadians(destCart.longitude, destCart.latitude, destH), destH, scaleErr: scaleOf(m), hid: [],
-      gmlId: state.sel.gmlId, pieces: state.sel.pieces }; // 自動保存・復元用
+      gmlIds: state.sel.gmlIds, pieces: state.sel.pieces }; // 自動保存・復元用
     state.placed.push(item);
     if ($('hideOverlap').checked){
       // 置いた建物の足あとの真下にある既存の建物を探して隠す
       const enu = C.Transforms.eastNorthUpToFixedFrame(item.dest);
       const down = C.Cartesian3.negate(C.Ellipsoid.WGS84.geodeticSurfaceNormal(item.dest, new C.Cartesian3()), new C.Cartesian3());
       const r = C.Math.toRadians(-rot), c = Math.cos(r), s = Math.sin(r);
-      withoutGlobe(() => state.sel.foot.forEach(([x, y]) => {
+      const stride = Math.max(1, Math.ceil(state.sel.foot.length / 400)); // まとめた大きな建物でも400か所まで
+      withoutGlobe(() => state.sel.foot.forEach(([x, y], k) => {
+        if (k % stride) return;
         const g2 = C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(x*c - y*s, x*s + y*c, 0), new C.Cartesian3());
         const origin = C.Cartesian3.add(g2, C.Cartesian3.multiplyByScalar(down, -9000, new C.Cartesian3()), new C.Cartesian3());
         const hit = scene.pickFromRay(new C.Ray(origin, down));
         const id = hit?.object instanceof C.Cesium3DTileFeature && hit.object.tileset._dkbArea && hit.object.getProperty('gml_id');
-        if (id && id !== state.sel.gmlId) hid.add(id);
+        if (id && !state.sel.gmlIds.includes(id)) hid.add(id);
       }));
     }
     item.hid = [...hid];
@@ -1303,7 +1489,7 @@
     $('recBtn').textContent = BILLING ? '動画を録画 👑' : '動画を録画'; $('recBtn').disabled = false;
   };
 
-  window._dbg = { state, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature, place: p => place(p) }; // デバッグ用
+  window._dbg = { state, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature, place: p => place(p), toggleGroupPart, placeAt: (c, o) => placeAt(c, o) }; // デバッグ用
   // ---------- 自動保存・自動復旧 ----------
   // 置いた建物と視点を、このタブの中に自動保存（ページを読み込み直しても消えない）
   const SAVE_KEY = 'dkb_real_state';
@@ -1315,7 +1501,7 @@
       sessionStorage.setItem(SAVE_KEY, JSON.stringify({
         camera: { pos: C.Cartesian3.pack(cam.position, []), heading: cam.heading, pitch: cam.pitch, roll: cam.roll },
         placed: state.placed.map(p => ({ name: p.name, height: p.height, destH: p.destH, scaleErr: p.scaleErr, hid: p.hid,
-          gmlId: p.gmlId, pieces: p.pieces, dest: C.Cartesian3.pack(p.dest, []), matrix: C.Matrix4.pack(p.tileset.modelMatrix, []) })),
+          gmlIds: p.gmlIds, pieces: p.pieces, dest: C.Cartesian3.pack(p.dest, []), matrix: C.Matrix4.pack(p.tileset.modelMatrix, []) })),
       }));
     } catch {}
   }
@@ -1335,10 +1521,10 @@
     for (const s of saved.placed || []){
       try {
         const ts = await loadCopy(s.pieces);
-        ts.style = new C.Cesium3DTileStyle({ show: '${gml_id} === ' + q(s.gmlId), color: "color('white')" });
+        ts.style = new C.Cesium3DTileStyle({ show: idsExpr(s.gmlIds || [s.gmlId]), color: "color('white')" });
         ts.modelMatrix = C.Matrix4.unpack(s.matrix);
         scene.primitives.add(ts);
-        state.placed.push({ ...s, tileset: ts, dest: C.Cartesian3.unpack(s.dest) });
+        state.placed.push({ ...s, gmlIds: s.gmlIds || [s.gmlId], tileset: ts, dest: C.Cartesian3.unpack(s.dest) });
       } catch (e) { console.warn('restore failed', e); }
     }
     refreshStyles(); renderPlaced(); updateAreas();
@@ -1409,6 +1595,9 @@
   $('qHigh').onclick = () => setQuality('high');
   applyQuality();
   updateRange();
+  if (crashedLastTime){
+    setTimeout(() => toast(`前回、メモリが足りずに止まったようです。軽い設定（メモリ${memBudgetMB()}MB・範囲「${rangeLabel(rangeKm())}」）に下げました`, 7000), 2500);
+  }
   if (store.get('memReduced') === '1' || store.get('rangeReduced')){
     const rr = store.get('rangeReduced');
     store.set('memReduced', ''); store.set('rangeReduced', '');
