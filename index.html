@@ -1,0 +1,667 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>どこでもビル</title>
+<meta name="description" content="地図の建物を実寸そのままで、世界中のどこにでも置いてみよう。「あのビルを地元に置いてみた！」が誰でも作れる無料サイト。">
+<meta property="og:title" content="どこでもビル">
+<meta property="og:description" content="地図の建物を実寸そのままで、世界中のどこにでも置いてみよう。">
+<meta property="og:type" content="website">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@turf/turf@7.1.0/turf.min.js"></script>
+<style>
+  :root{
+    --bg:#f6f5f2; --panel:#ffffff; --ink:#1d1d1f; --sub:#6b6b70; --line:#e4e2dd;
+    --accent:#ff6a3d; --accent-ink:#fff; --ok:#1f9d55; --gold:#c8961e; --chip:#f1efea;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;font-size:14px}
+  #app{display:flex;height:100%}
+  #panel{width:360px;flex:none;background:var(--panel);border-right:1px solid var(--line);
+    overflow-y:auto;padding:16px 16px 40px}
+  #map{flex:1;position:relative}
+  h1{font-size:20px;margin:0 0 2px;letter-spacing:.02em}
+  .tag{color:var(--sub);font-size:12px;margin:0 0 12px}
+  .plan{display:flex;align-items:center;justify-content:space-between;gap:8px;
+    background:var(--chip);border-radius:10px;padding:8px 10px;margin-bottom:14px;font-size:12px}
+  .plan b{font-size:13px}
+  .plan.premium{background:#fff6df;border:1px solid #f0d68a}
+  section{border-top:1px solid var(--line);padding:12px 0}
+  .step{font-size:11px;font-weight:700;color:var(--accent);letter-spacing:.08em}
+  h2{font-size:15px;margin:2px 0 8px}
+  p.help{color:var(--sub);font-size:12px;margin:4px 0 8px;line-height:1.6}
+  .row{display:flex;gap:6px}
+  input[type=text],input[type=password],select{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);
+    border-radius:8px;font:inherit;background:#fff;color:var(--ink)}
+  button{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;
+    padding:8px 12px;cursor:pointer;white-space:nowrap}
+  button:hover{border-color:#bbb}
+  button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
+  button.primary:disabled{opacity:.4;cursor:not-allowed}
+  button.gold{background:var(--gold);border-color:var(--gold);color:#fff;font-weight:700}
+  button.small{padding:4px 8px;font-size:12px}
+  button.active{outline:3px solid #ffd2c2}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chips button{background:var(--chip);border:none;font-size:12px;padding:6px 10px;border-radius:999px}
+  .results{margin-top:6px}
+  .results button{display:block;width:100%;text-align:left;border:none;border-bottom:1px solid var(--line);
+    border-radius:0;padding:7px 4px;font-size:12px;white-space:normal}
+  .card{background:var(--chip);border-radius:10px;padding:10px;margin-top:8px}
+  .card .name{font-weight:700;margin-bottom:6px}
+  .grid{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:12px}
+  .grid span:nth-child(odd){color:var(--sub)}
+  .lock{display:inline-block;margin-top:8px;font-size:11px;background:#e7f6ec;color:var(--ok);
+    padding:3px 8px;border-radius:999px;font-weight:700}
+  .check{display:flex;align-items:center;gap:6px;font-size:12px;margin:6px 0}
+  .placed-item{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 0;
+    border-bottom:1px dashed var(--line);font-size:12px}
+  .verify{color:var(--ok);font-size:11px}
+  label.field{display:block;font-size:12px;color:var(--sub);margin:8px 0 4px}
+  #toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:rgba(20,20,20,.88);
+    color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;opacity:0;transition:opacity .2s;
+    pointer-events:none;z-index:5;max-width:90%;text-align:center}
+  #toast.show{opacity:1}
+  #modeBanner{position:absolute;left:12px;bottom:28px;background:var(--accent);color:#fff;font-weight:700;
+    padding:8px 12px;border-radius:10px;display:none;z-index:5}
+  #modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:20;padding:16px}
+  #modal .box{background:#fff;border-radius:16px;max-width:560px;width:100%;padding:20px;max-height:90vh;overflow:auto}
+  .plans{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+  .plans > div{border:1px solid var(--line);border-radius:12px;padding:12px;font-size:12px;line-height:1.7}
+  .plans > div.p{border:2px solid var(--gold)}
+  .price{font-size:20px;font-weight:800}
+  .note{font-size:11px;color:var(--sub);line-height:1.6}
+  .rec{color:#d11;font-weight:700}
+  @media (max-width:760px){
+    #app{flex-direction:column-reverse}
+    #panel{width:100%;height:46%;border-right:none;border-top:1px solid var(--line)}
+    .plans{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="panel">
+    <h1>どこでもビル</h1>
+    <p class="tag">地図の建物を「実寸そのまま」で世界中に置いてみるアプリ（試作版）</p>
+
+    <a href="real.html" style="display:block;text-align:center;background:#1d1d1f;color:#fff;border-radius:10px;padding:9px;text-decoration:none;font-size:13px;font-weight:700;margin-bottom:10px">🏙 リアル3Dモード（PLATEAU・日本の建物）</a>
+    <div class="plan" id="planBox"></div>
+
+    <section>
+      <div class="step">STEP 1</div>
+      <h2>持っていく建物を選ぶ</h2>
+      <div class="chips" id="presets"></div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="q1" placeholder="場所を検索（例：大阪駅）">
+        <button id="s1">検索</button>
+      </div>
+      <div class="results" id="r1"></div>
+      <p class="help">地図をズームして（3Dの建物が出るまで）、建物をクリックすると選択されます。</p>
+      <label class="check"><input type="checkbox" id="multi"> 複数パーツをまとめて選ぶ（Shift+クリックでも可）</label>
+      <div id="selCard"></div>
+    </section>
+
+    <section>
+      <div class="step">STEP 2</div>
+      <h2>置きたい場所へ移動</h2>
+      <div class="row">
+        <input type="text" id="q2" placeholder="置きたい場所を検索（例：渋谷駅）">
+        <button id="s2">検索</button>
+      </div>
+      <div class="results" id="r2"></div>
+    </section>
+
+    <section>
+      <div class="step">STEP 3</div>
+      <h2>置く</h2>
+      <label class="field">向き（回転のみ。サイズは変わりません）: <b id="rotVal">0°</b></label>
+      <input type="range" id="rot" min="0" max="359" value="0" style="width:100%">
+      <label class="check"><input type="checkbox" id="hideOverlap" checked> 置いた場所に重なる既存の建物を消す</label>
+      <label class="check"><input type="checkbox" id="moveMode"> 「引っ越し」モード（元の場所から消す）</label>
+      <label class="field">色</label>
+      <select id="color">
+        <option value="#ff7a45">目立つオレンジ</option>
+        <option value="#e8dccb">周りになじむ色</option>
+        <option value="#9fc4e8">ガラス風ブルー</option>
+      </select>
+      <div style="margin-top:10px"><button class="primary" id="placeBtn" disabled>地図をクリックして置く</button></div>
+      <div id="placedList" style="margin-top:8px"></div>
+    </section>
+
+    <section>
+      <div class="step">STEP 4</div>
+      <h2>撮影する（動画・サムネ用）</h2>
+      <div class="row" style="flex-wrap:wrap">
+        <button id="orbitBtn">ぐるっと見る</button>
+        <button id="shotBtn">画像を保存</button>
+        <button id="recBtn">動画を録画</button>
+      </div>
+      <p class="help" id="shotHelp">画像・動画の右下には、地図データの出典が自動で入ります。</p>
+    </section>
+
+    <section>
+      <h2>地図の見た目</h2>
+      <p class="help">衛星写真を使う場合は、商用利用が許可された地図会社（例：MapTiler）のAPIキーを入れてください。Apple・Googleマップの画像は規約上使えません。</p>
+      <div class="row">
+        <input type="password" id="mtKey" placeholder="MapTiler APIキー（任意）">
+        <button id="mtSave">適用</button>
+      </div>
+    </section>
+
+    <section class="note">
+      地図データ © OpenStreetMap contributors（ODbL）/ OpenMapTiles / OpenFreeMap。<br>
+      建物の形と高さは地図データの値をそのまま使っています。AIによる推定・変形は一切していません。
+    </section>
+  </aside>
+  <div id="map"><div id="toast"></div><div id="modeBanner">配置モード：置きたい場所をクリック（Escで終了）</div></div>
+</div>
+
+<div id="modal"><div class="box">
+  <h2 style="font-size:18px">プレミアムプラン</h2>
+  <div class="plans">
+    <div><b>無料</b><div class="price">0円</div>
+      ・1日3回まで配置<br>・画像保存（透かし入り）<br>・ぐるっと見る</div>
+    <div class="p"><b>プレミアム 👑</b><div class="price">480円<span style="font-size:12px">/月</span></div>
+      ・配置し放題<br>・透かしなし画像<br>・周回動画の録画（12秒）<br>・（予定）シーン保存・共有<br>・（予定）PLATEAUの精細3Dモデル</div>
+  </div>
+  <p class="note">※ 価格は仮です。この試作版では本物の決済はまだつながっていません。下のボタンはプレミアム機能を試すためのデモで、お金はかかりません。本番ではWebはStripe、iPhone/AndroidアプリはApple/Googleのアプリ内課金に接続します。</p>
+  <div class="row" style="margin-top:12px;justify-content:flex-end">
+    <button id="closeModal">閉じる</button>
+    <button class="gold" id="demoPremium"></button>
+  </div>
+</div></div>
+
+<script>
+(() => {
+  // ---------- 設定 ----------
+  const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+  // 課金の仕組み：いまは一旦オフ。true にすると「無料／プレミアム」が復活します
+  const BILLING = false;
+  const FREE_LIMIT = 3;
+  const ATTRIB = '© OpenStreetMap contributors / OpenMapTiles / OpenFreeMap';
+  const PRESETS = [
+    ['東京都庁', 139.69170, 35.68950],
+    ['横浜ランドマークタワー', 139.63148, 35.45468],
+    ['あべのハルカス', 135.51370, 34.64593],
+    ['エンパイア・ステート・ビル', -73.98566, 40.74844],
+    ['ブルジュ・ハリファ', 55.27440, 25.19720],
+    ['ペトロナスツインタワー', 101.71165, 3.15785],
+  ];
+
+  // ---------- 保存（ブラウザ内のみ。失敗しても動くように） ----------
+  const store = {
+    get(k){ try { return localStorage.getItem('dkb_' + k); } catch { return null; } },
+    set(k, v){ try { localStorage.setItem('dkb_' + k, v); } catch {} },
+  };
+
+  const $ = id => document.getElementById(id);
+  const state = {
+    parts: [],          // 選択中の建物パーツ（元の位置）
+    selName: '',
+    placing: false,
+    placed: [],         // 配置済み
+    selectedIds: new Set(),
+    premium: !BILLING || store.get('premium') === '1', // 課金オフ中は全機能を使える
+    buildingLayers: [],
+    origFilters: {},
+  };
+
+  // ---------- 便利関数 ----------
+  function toast(msg, ms = 2600){
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+  }
+  // 緯度ごとの「1度あたりのメートル数」（WGS84楕円体の近似式）
+  function mPerDeg(lat){
+    const r = lat * Math.PI / 180;
+    return {
+      lat: 111132.954 - 559.822 * Math.cos(2*r) + 1.175 * Math.cos(4*r),
+      lon: 111412.84 * Math.cos(r) - 93.5 * Math.cos(3*r) + 0.118 * Math.cos(5*r),
+    };
+  }
+  const mapCoords = (c, fn) => typeof c[0] === 'number' ? fn(c) : c.map(x => mapCoords(x, fn));
+  // 経緯度 → 中心からのメートル座標（これで実寸を保ったまま運べる）
+  function toLocal(g, o){
+    const k = mPerDeg(o[1]);
+    return { type: g.type, coordinates: mapCoords(g.coordinates, p => [(p[0]-o[0])*k.lon, (p[1]-o[1])*k.lat]) };
+  }
+  // メートル座標 → 置き先の経緯度（回転だけ可能。拡大縮小はしない）
+  function fromLocal(g, d, rotDeg){
+    const k = mPerDeg(d[1]); const r = -rotDeg * Math.PI / 180;
+    const c = Math.cos(r), s = Math.sin(r);
+    return { type: g.type, coordinates: mapCoords(g.coordinates, p => {
+      const x = p[0]*c - p[1]*s, y = p[0]*s + p[1]*c;
+      return [d[0] + x / k.lon, d[1] + y / k.lat];
+    })};
+  }
+  function ringArea(r){ let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0]*r[i][1] - r[i][0]*r[j][1]); return Math.abs(a/2); }
+  function polyArea(p){ return p.reduce((s, r, i) => s + (i === 0 ? ringArea(r) : -ringArea(r)), 0); }
+  function localArea(g){ return g.type === 'Polygon' ? polyArea(g.coordinates) : g.coordinates.reduce((s, p) => s + polyArea(p), 0); }
+  const fmt = n => n.toLocaleString('ja-JP', { maximumFractionDigits: 1 });
+
+  function selectionLocal(){
+    const fc = turf.featureCollection(state.parts.map(p => turf.feature(p.geometry)));
+    const b = turf.bbox(fc);
+    const origin = [(b[0]+b[2])/2, (b[1]+b[3])/2];
+    return { origin, parts: state.parts.map(p => ({ ...p, local: toLocal(p.geometry, origin) })) };
+  }
+
+  // ---------- 課金（デモ） ----------
+  function usage(){
+    const today = new Date().toISOString().slice(0, 10);
+    let u; try { u = JSON.parse(store.get('usage') || '{}'); } catch { u = {}; }
+    if (u.d !== today) u = { d: today, n: 0 };
+    return u;
+  }
+  function renderPlan(){
+    if (!BILLING){ $('planBox').style.display = 'none'; return; }
+    $('recBtn').textContent = '動画を録画 👑';
+    $('shotHelp').textContent = '無料版の画像には透かしが入ります。動画録画・透かしなしはプレミアム機能です。';
+    const box = $('planBox');
+    if (state.premium){
+      box.className = 'plan premium';
+      box.innerHTML = '<div><b>👑 プレミアム（デモ）</b><br>配置し放題・透かしなし</div><button class="small" id="planBtn">プラン</button>';
+    } else {
+      const left = Math.max(0, FREE_LIMIT - usage().n);
+      box.className = 'plan';
+      box.innerHTML = `<div><b>無料プラン</b><br>今日あと <b>${left}</b> 回置けます</div><button class="gold small" id="planBtn">👑 アップグレード</button>`;
+    }
+    $('planBtn').onclick = openModal;
+    $('demoPremium').textContent = state.premium ? '無料プランに戻す（デモ）' : 'プレミアムを試す（デモ・無料）';
+  }
+  function openModal(){ $('modal').style.display = 'flex'; }
+  $('closeModal').onclick = () => $('modal').style.display = 'none';
+  $('modal').onclick = e => { if (e.target.id === 'modal') $('modal').style.display = 'none'; };
+  $('demoPremium').onclick = () => {
+    state.premium = !state.premium; store.set('premium', state.premium ? '1' : '0');
+    renderPlan(); $('modal').style.display = 'none';
+    toast(state.premium ? 'プレミアム機能をオンにしました（デモ）' : '無料プランに戻しました');
+  };
+
+  // ---------- 地図 ----------
+  const map = new maplibregl.Map({
+    container: 'map', style: STYLE_URL,
+    center: [139.6917, 35.6895], zoom: 16.3, pitch: 60, bearing: -25,
+    preserveDrawingBuffer: true, maxPitch: 80,
+  });
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+  map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
+  window._map = map; // デバッグ用
+
+  const emptyFC = { type: 'FeatureCollection', features: [] };
+
+  map.on('load', () => {
+    const layers = map.getStyle().layers;
+    state.buildingLayers = layers.filter(l => l['source-layer'] === 'building').map(l => l.id);
+    state.buildingLayers.forEach(id => state.origFilters[id] = map.getFilter(id) || null);
+    const firstSymbol = (layers.find(l => l.type === 'symbol') || {}).id;
+
+    ['sel', 'ghost', 'placed'].forEach(s => map.addSource(s, { type: 'geojson', data: emptyFC }));
+    map.addLayer({ id: 'placed-3d', type: 'fill-extrusion', source: 'placed', paint: {
+      'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'],
+      'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.97 } }, firstSymbol);
+    map.addLayer({ id: 'sel-3d', type: 'fill-extrusion', source: 'sel', paint: {
+      'fill-extrusion-color': '#ffd400', 'fill-extrusion-height': ['get', 'h'],
+      'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.9 } }, firstSymbol);
+    map.addLayer({ id: 'ghost-3d', type: 'fill-extrusion', source: 'ghost', paint: {
+      'fill-extrusion-color': '#ff6a3d', 'fill-extrusion-height': ['get', 'h'],
+      'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-opacity': 0.55 } }, firstSymbol);
+
+    const key = store.get('mtkey'); if (key){ $('mtKey').value = key; setSatellite(key); }
+  });
+
+  function setSatellite(key){
+    if (map.getLayer('sat')) map.removeLayer('sat');
+    if (map.getSource('sat')) map.removeSource('sat');
+    if (!key) return;
+    map.addSource('sat', { type: 'raster', tileSize: 512, maxzoom: 20,
+      tiles: [`https://api.maptiler.com/tiles/satellite-v2/{z}/{x}/{y}.jpg?key=${encodeURIComponent(key)}`],
+      attribution: '© MapTiler © OpenStreetMap contributors' });
+    map.addLayer({ id: 'sat', type: 'raster', source: 'sat' }, state.buildingLayers[0]);
+  }
+  $('mtSave').onclick = () => {
+    const k = $('mtKey').value.trim(); store.set('mtkey', k); setSatellite(k);
+    toast(k ? '衛星写真をオンにしました' : '衛星写真をオフにしました');
+  };
+
+  // 既存建物を隠す（地図データの建物IDでフィルタ）
+  function hiddenIds(){
+    const ids = new Set(state.selectedIds);
+    state.placed.forEach(p => p.hid.forEach(i => ids.add(i)));
+    return [...ids];
+  }
+  function applyFilters(){
+    const ids = hiddenIds();
+    state.buildingLayers.forEach(l => {
+      const orig = state.origFilters[l];
+      if (!ids.length){ map.setFilter(l, orig); return; }
+      const hide = ['!', ['in', ['id'], ['literal', ids]]];
+      map.setFilter(l, orig ? ['all', orig, hide] : hide);
+    });
+  }
+
+  // ---------- STEP1: 建物を選ぶ ----------
+  function wholeGeometry(f){
+    // タイルの境目で切れた建物を、同じIDの断片をつなぎ合わせて元の形に戻す
+    let geom = f.geometry;
+    if (f.id == null) return geom;
+    const pieces = map.querySourceFeatures(f.source || 'openmaptiles', { sourceLayer: 'building', filter: ['==', ['id'], f.id] });
+    if (pieces.length > 1){
+      try {
+        const u = turf.union(turf.featureCollection(pieces.map(p => turf.feature(p.geometry))));
+        if (u) geom = u.geometry;
+      } catch (e) { console.warn(e); }
+    }
+    return geom;
+  }
+
+  async function nameAt(lngLat){
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=ja&lat=${lngLat.lat}&lon=${lngLat.lng}`);
+      const j = await r.json();
+      // 道路名などは建物名として使わない
+      if (!j.name || ['highway', 'railway', 'boundary', 'place'].includes(j.category)) return '';
+      return j.name;
+    } catch { return ''; }
+  }
+
+  function makePart(f){
+    return {
+      geometry: wholeGeometry(f),
+      h: Number(f.properties.render_height ?? f.properties.height ?? 10),
+      base: Number(f.properties.render_min_height ?? 0),
+      id: f.id, src: null,
+    };
+  }
+
+  // OSMでは大きな建物（例：都庁）が「パーツ」に分かれて登録されている。
+  // 1つだけ選ぶと低い部分だけになるので、同じ建物の外形の中にあるパーツを全部まとめて選ぶ
+  function partsOfSameBuilding(f, lngLat){
+    // 外形は近くで見ると描かれないので、地図データから直接探す（クリックした点か、クリックしたパーツを含む外形）
+    const all = map.querySourceFeatures('openmaptiles', { sourceLayer: 'building' });
+    const probes = [turf.point([lngLat.lng, lngLat.lat])];
+    try { probes.push(turf.pointOnFeature(turf.feature(f.geometry))); } catch {}
+    const outline = all.find(o => o.properties.hide_3d && probes.some(pt => { try { return turf.booleanPointInPolygon(pt, o); } catch { return false; } }));
+    if (!outline) return [f];
+    const shape = turf.feature(wholeGeometry(outline));
+    const bb = turf.bbox(shape);
+    const seen = new Map();
+    all.forEach(p => {
+      if (p.id == null || p.properties.hide_3d || seen.has(p.id)) return;
+      const c = turf.coordAll(p)[0];
+      if (!c || c[0] < bb[0] || c[0] > bb[2] || c[1] < bb[1] || c[1] > bb[3]) return;
+      seen.set(p.id, p);
+    });
+    const parts = [...seen.values()].filter(p => {
+      try { return turf.booleanPointInPolygon(turf.pointOnFeature(turf.feature(wholeGeometry(p))), shape); } catch { return false; }
+    });
+    if (f.id != null && !parts.some(p => p.id === f.id)) parts.push(f);
+    return parts.length ? parts : [f];
+  }
+
+  // 高さの出どころをOSMの元データで確認する（実測・公式の高さ／階数から推定／情報なし）
+  const num = v => { const m = /^\s*(-?\d+(?:\.\d+)?)\s*m?\s*$/.exec(v || ''); return m ? Number(m[1]) : null; };
+  async function loadOsmTags(parts){
+    const ways = parts.filter(p => p.id != null && p.id % 10 === 0).map(p => p.id / 10);
+    if (!ways.length){ parts.forEach(p => p.src = 'unknown'); return; }
+    let els = [];
+    try {
+      const r = await fetch(`https://api.openstreetmap.org/api/0.6/ways.json?ways=${ways.slice(0, 100).join(',')}`);
+      if (r.ok) els = (await r.json()).elements || [];
+    } catch {}
+    const byId = new Map(els.map(e => [e.id * 10, e.tags || {}]));
+    parts.forEach(p => {
+      const t = byId.get(p.id);
+      if (!t){ p.src = 'unknown'; return; }
+      const h = num(t.height), mh = num(t.min_height);
+      if (h !== null){ p.h = h; p.src = 'height'; }        // 記録された高さをそのまま（丸めなし）
+      else if (num(t['building:levels']) !== null) p.src = 'levels';
+      else p.src = 'none';
+      if (mh !== null) p.base = mh;
+    });
+  }
+
+  async function selectBuilding(f, lngLat, add){
+    const list = add ? [f] : partsOfSameBuilding(f, lngLat);
+    const newParts = list.map(makePart);
+    if (add){
+      if (f.id != null && state.parts.some(p => p.id === f.id)) return toast('そのパーツは選択済みです');
+      state.parts.push(...newParts);
+    } else {
+      state.parts = newParts;
+      state.selName = '';
+    }
+    const drawSel = () => map.getSource('sel').setData(turf.featureCollection(state.parts.map(p => turf.feature(p.geometry, { h: p.h, base: p.base }))));
+    state.selectedIds = new Set(state.parts.filter(p => p.id != null).map(p => p.id));
+    applyFilters(); drawSel(); renderSel();
+    if (newParts.length > 1) toast(`この建物は${newParts.length}つのパーツでできているので、まとめて選びました`);
+    const mine = state.parts;
+    await loadOsmTags(newParts);
+    if (state.parts === mine){ drawSel(); renderSel(); }
+    if (!add){
+      const n = await nameAt(lngLat);
+      if (n && state.parts === mine){ state.selName = n; renderSel(); }
+    }
+  }
+
+  function heightSourceHtml(parts){
+    const srcs = parts.map(p => p.src);
+    if (srcs.some(s => s === null)) return '<span style="color:var(--sub)">高さの出どころを確認中…</span>';
+    if (srcs.every(s => s === 'height')) return '<span style="color:var(--ok)">✔ OSMに記録された高さ（実測・公式値）</span>';
+    const parts2 = [];
+    if (srcs.includes('levels')) parts2.push('階数から推定（1階≒3.66m）');
+    if (srcs.includes('none')) parts2.push('高さの記録なし（仮の高さ）');
+    if (srcs.includes('unknown')) parts2.push('出どころ不明');
+    return `<span style="color:#b26a00">⚠ ${srcs.includes('height') ? '一部が' : ''}${parts2.join('・')}。実物と違う可能性があります</span>`;
+  }
+  const inJapan = g => { const c = turf.coordAll(g)[0]; return c && c[0] > 122 && c[0] < 154 && c[1] > 20 && c[1] < 46; };
+
+  function renderSel(){
+    const el = $('selCard');
+    if (!state.parts.length){ el.innerHTML = ''; $('placeBtn').disabled = true; return; }
+    const { parts } = selectionLocal();
+    // パーツは上下に重なっていることがあるので、重なりを1つにまとめてから面積を測る
+    let area = parts.reduce((s, p) => s + localArea(p.local), 0);
+    if (parts.length > 1){
+      try { const u = turf.union(turf.featureCollection(parts.map(p => turf.feature(p.local)))); if (u) area = localArea(u.geometry); } catch {}
+    }
+    const all = turf.featureCollection(parts.map(p => turf.feature(p.local)));
+    const b = turf.bbox(all); // メートル座標なので幅=東西、奥行=南北
+    const maxH = Math.max(...parts.map(p => p.h));
+    el.innerHTML = `<div class="card">
+      <div class="name">${esc(state.selName || '選択した建物')}${parts.length > 1 ? `（${parts.length}パーツ）` : ''}</div>
+      <div class="grid">
+        <span>高さ</span><span><b>${fmt(maxH)} m</b><br>${heightSourceHtml(parts)}</span>
+        <span>建築面積</span><span>${fmt(area)} m²</span>
+        <span>東西の幅</span><span>${fmt(b[2]-b[0])} m</span>
+        <span>南北の幅</span><span>${fmt(b[3]-b[1])} m</span>
+      </div>
+      <span class="lock">🔒 形・高さ・太さは元データのまま固定</span>
+      ${inJapan(parts[0].geometry) ? '<p class="help" style="margin:6px 0 0">日本の建物は <a href="real.html">リアル3Dモード</a> の方が正確です（国交省PLATEAUの実測データ）。</p>' : ''}
+      <div style="margin-top:8px"><button class="small" id="clearSel">選択を解除</button></div>
+    </div>`;
+    $('clearSel').onclick = clearSel;
+    $('placeBtn').disabled = false;
+  }
+  function clearSel(){
+    state.parts = []; state.selectedIds = new Set(); applyFilters();
+    map.getSource('sel').setData(emptyFC); setPlacing(false); renderSel();
+  }
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+  // ---------- STEP2: 検索 ----------
+  async function search(qEl, outEl){
+    const q = qEl.value.trim(); if (!q) return;
+    outEl.innerHTML = '<p class="help">検索中…</p>';
+    try {
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=ja&q=${encodeURIComponent(q)}`);
+      const list = await r.json();
+      if (!list.length){ outEl.innerHTML = '<p class="help">見つかりませんでした</p>'; return; }
+      outEl.innerHTML = '';
+      list.forEach(it => {
+        const b = document.createElement('button'); b.textContent = it.display_name;
+        b.onclick = () => { map.flyTo({ center: [+it.lon, +it.lat], zoom: 16.5, pitch: 60, essential: true }); outEl.innerHTML = ''; };
+        outEl.appendChild(b);
+      });
+    } catch { outEl.innerHTML = '<p class="help">検索に失敗しました。少し待って再度お試しください。</p>'; }
+  }
+  $('s1').onclick = () => search($('q1'), $('r1'));
+  $('s2').onclick = () => search($('q2'), $('r2'));
+  $('q1').onkeydown = e => { if (e.key === 'Enter') search($('q1'), $('r1')); };
+  $('q2').onkeydown = e => { if (e.key === 'Enter') search($('q2'), $('r2')); };
+  PRESETS.forEach(([n, lon, lat]) => {
+    const b = document.createElement('button'); b.textContent = n;
+    b.onclick = () => { map.flyTo({ center: [lon, lat], zoom: 16.5, pitch: 60, essential: true }); toast(`${n}の建物をクリックして選んでください`); };
+    $('presets').appendChild(b);
+  });
+
+  // ---------- STEP3: 置く ----------
+  function setPlacing(on){
+    state.placing = on && state.parts.length > 0;
+    $('placeBtn').classList.toggle('active', state.placing);
+    $('placeBtn').textContent = state.placing ? '配置モード中（もう一度押すと終了）' : '地図をクリックして置く';
+    $('modeBanner').style.display = state.placing ? 'block' : 'none';
+    map.getCanvas().style.cursor = state.placing ? 'crosshair' : '';
+    if (!state.placing) map.getSource('ghost')?.setData(emptyFC);
+  }
+  $('placeBtn').onclick = () => setPlacing(!state.placing);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') setPlacing(false); });
+  $('rot').oninput = () => { $('rotVal').textContent = $('rot').value + '°'; };
+
+  function buildAt(lngLat){
+    const { parts } = selectionLocal();
+    const rot = +$('rot').value;
+    return parts.map(p => ({ geometry: fromLocal(p.local, [lngLat.lng, lngLat.lat], rot), h: p.h, base: p.base, local: p.local }));
+  }
+
+  let ghostRaf = 0;
+  map.on('mousemove', e => {
+    if (!state.placing) return;
+    cancelAnimationFrame(ghostRaf);
+    ghostRaf = requestAnimationFrame(() => {
+      const built = buildAt(e.lngLat);
+      map.getSource('ghost').setData(turf.featureCollection(built.map(b => turf.feature(b.geometry, { h: b.h, base: b.base }))));
+    });
+  });
+
+  function place(lngLat){
+    if (!state.premium){
+      const u = usage();
+      if (u.n >= FREE_LIMIT){ setPlacing(false); openModal(); return toast('無料プランの今日の配置回数を使い切りました'); }
+      u.n++; store.set('usage', JSON.stringify(u));
+    }
+    const built = buildAt(lngLat);
+    const hid = new Set();
+    if ($('moveMode').checked) state.parts.forEach(p => p.id != null && hid.add(p.id));
+    if ($('hideOverlap').checked){
+      // 画面上で配置範囲に入っている既存建物のうち、実際に重なるものだけ隠す
+      const pts = built.flatMap(b => turf.coordAll(b.geometry)).map(c => map.project(c));
+      const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+      const feats = map.queryRenderedFeatures([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], { layers: state.buildingLayers });
+      feats.forEach(f => {
+        if (f.id == null || state.selectedIds.has(f.id)) return;
+        if (built.some(b => { try { return turf.booleanIntersects(turf.feature(f.geometry), turf.feature(b.geometry)); } catch { return false; } })) hid.add(f.id);
+      });
+    }
+    // 実寸チェック：元の面積と配置後の面積（地球上の測地線で計算）を比べる
+    const srcArea = state.parts.reduce((s, p) => s + turf.area(turf.feature(p.geometry)), 0);
+    const dstArea = built.reduce((s, b) => s + turf.area(turf.feature(b.geometry)), 0);
+    state.placed.push({
+      uid: Date.now() + Math.random(), name: state.selName || '建物', color: $('color').value,
+      center: [lngLat.lng, lngLat.lat], parts: built, hid: [...hid],
+      srcArea, dstArea, h: Math.max(...built.map(b => b.h)),
+    });
+    renderPlaced(); applyFilters(); renderPlan();
+    toast('置きました！ 続けてクリックすると、もう1つ置けます');
+  }
+
+  function renderPlaced(){
+    map.getSource('placed').setData(turf.featureCollection(state.placed.flatMap(p =>
+      p.parts.map(b => turf.feature(b.geometry, { h: b.h, base: b.base, color: p.color })))));
+    $('placedList').innerHTML = state.placed.map((p, i) => {
+      const err = Math.abs(p.dstArea - p.srcArea) / p.srcArea * 100;
+      return `<div class="placed-item"><div><b>${esc(p.name)}</b><br>
+        <span class="verify">✔ 実寸チェック：面積 ${fmt(p.srcArea)}→${fmt(p.dstArea)} m²（誤差${err.toFixed(2)}%）・高さ ${fmt(p.h)} m</span></div>
+        <div class="row"><button class="small" data-go="${i}">見る</button><button class="small" data-del="${i}">削除</button></div></div>`;
+    }).join('');
+    $('placedList').querySelectorAll('[data-del]').forEach(b => b.onclick = () => { state.placed.splice(+b.dataset.del, 1); renderPlaced(); applyFilters(); });
+    $('placedList').querySelectorAll('[data-go]').forEach(b => b.onclick = () => map.flyTo({ center: state.placed[+b.dataset.go].center, zoom: 16.5, pitch: 60 }));
+  }
+
+  map.on('click', e => {
+    if (state.placing) return place(e.lngLat);
+    const feats = map.queryRenderedFeatures(e.point, { layers: state.buildingLayers });
+    if (!feats.length) return toast(map.getZoom() < 14.5 ? 'もう少しズームしてから建物をクリックしてください' : 'そこには建物データがありません');
+    selectBuilding(feats[0], e.lngLat, $('multi').checked || e.originalEvent.shiftKey);
+  });
+
+  // ---------- STEP4: 撮影 ----------
+  function orbitCenter(){
+    return state.placed.length ? state.placed[state.placed.length - 1].center : map.getCenter().toArray();
+  }
+  function orbit(seconds, onFrame){
+    return new Promise(res => {
+      const start = performance.now(), b0 = map.getBearing();
+      map.jumpTo({ center: orbitCenter() });
+      const step = now => {
+        const t = Math.min(1, (now - start) / (seconds * 1000));
+        map.setBearing(b0 + 360 * t);
+        onFrame && onFrame();
+        if (t < 1) requestAnimationFrame(step); else res();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  $('orbitBtn').onclick = () => orbit(12);
+
+  function compose(ctx, w, h, src){
+    ctx.drawImage(src, 0, 0, w, h);
+    const s = Math.max(12, Math.round(w / 90));
+    ctx.font = `${s}px sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+    const text = ATTRIB + (map.getSource('sat') ? ' / © MapTiler' : '');
+    const tw = ctx.measureText(text).width;
+    ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillRect(w - tw - s, h - s * 1.6, tw + s, s * 1.6);
+    ctx.fillStyle = '#222'; ctx.fillText(text, w - s / 2, h - s * 0.3);
+    if (!state.premium){
+      ctx.save(); ctx.translate(w / 2, h / 2); ctx.rotate(-Math.PI / 8);
+      ctx.font = `bold ${Math.round(w / 14)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.fillText('どこでもビル 無料版', 0, 0); ctx.restore();
+    }
+  }
+  function download(blob, name){
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  $('shotBtn').onclick = () => {
+    map.once('render', () => {
+      const src = map.getCanvas(); const c = document.createElement('canvas');
+      c.width = src.width; c.height = src.height;
+      compose(c.getContext('2d'), c.width, c.height, src);
+      c.toBlob(b => download(b, `dokodemo-building-${Date.now()}.png`), 'image/png');
+    });
+    map.triggerRepaint();
+  };
+  $('recBtn').onclick = async () => {
+    if (!state.premium){ openModal(); return toast('動画の録画はプレミアム機能です'); }
+    if (!window.MediaRecorder) return toast('このブラウザは録画に対応していません（Chromeをお使いください）');
+    const src = map.getCanvas(); const c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height; const ctx = c.getContext('2d');
+    const mime = ['video/webm;codecs=vp9', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+    const rec = new MediaRecorder(c.captureStream(30), { mimeType: mime, videoBitsPerSecond: 8e6 });
+    const chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = () => download(new Blob(chunks, { type: 'video/webm' }), `dokodemo-building-${Date.now()}.webm`);
+    $('recBtn').innerHTML = '<span class="rec">● 録画中…</span>'; $('recBtn').disabled = true;
+    rec.start();
+    await orbit(12, () => compose(ctx, c.width, c.height, src));
+    rec.stop();
+    $('recBtn').textContent = BILLING ? '動画を録画 👑' : '動画を録画'; $('recBtn').disabled = false;
+  };
+
+  renderPlan();
+})();
+</script>
+</body>
+</html>

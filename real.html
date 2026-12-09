@@ -1,0 +1,854 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>どこでもビル リアル3D</title>
+<meta name="description" content="国土交通省PLATEAUの本物そっくりな3D建物を、実寸そのままで好きな場所に置いてみよう。坂や山にも対応。">
+<meta property="og:title" content="どこでもビル リアル3D">
+<meta property="og:description" content="本物そっくりな3D建物を、実寸そのままで好きな場所に置いてみよう。">
+<meta property="og:type" content="website">
+<script>window.CESIUM_BASE_URL = 'https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/';</script>
+<script src="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Cesium.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Widgets/widgets.css">
+<style>
+  :root{
+    --bg:#f6f5f2; --panel:#ffffff; --ink:#1d1d1f; --sub:#6b6b70; --line:#e4e2dd;
+    --accent:#ff6a3d; --accent-ink:#fff; --ok:#1f9d55; --gold:#c8961e; --chip:#f1efea;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:"Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;font-size:14px}
+  #app{display:flex;height:100%}
+  #panel{width:360px;flex:none;background:var(--panel);border-right:1px solid var(--line);
+    overflow-y:auto;padding:16px 16px 40px}
+  #view{flex:1;position:relative;min-height:0}
+  #cesium{position:absolute;inset:0}
+  h1{font-size:20px;margin:0 0 2px}
+  .tag{color:var(--sub);font-size:12px;margin:0 0 10px}
+  .switch{display:block;text-align:center;background:var(--chip);border-radius:10px;padding:7px;
+    color:var(--ink);text-decoration:none;font-size:12px;margin-bottom:10px}
+  .plan{display:flex;align-items:center;justify-content:space-between;gap:8px;
+    background:var(--chip);border-radius:10px;padding:8px 10px;margin-bottom:14px;font-size:12px}
+  .plan.premium{background:#fff6df;border:1px solid #f0d68a}
+  section{border-top:1px solid var(--line);padding:12px 0}
+  .step{font-size:11px;font-weight:700;color:var(--accent);letter-spacing:.08em}
+  h2{font-size:15px;margin:2px 0 8px}
+  p.help{color:var(--sub);font-size:12px;margin:4px 0 8px;line-height:1.6}
+  .row{display:flex;gap:6px}
+  input[type=text],input[type=password]{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--line);
+    border-radius:8px;font:inherit;background:#fff;color:var(--ink)}
+  button{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;
+    padding:8px 12px;cursor:pointer;white-space:nowrap}
+  button:hover{border-color:#bbb}
+  button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
+  button.primary:disabled{opacity:.4;cursor:not-allowed}
+  button.gold{background:var(--gold);border-color:var(--gold);color:#fff;font-weight:700}
+  button.small{padding:4px 8px;font-size:12px}
+  button.active{outline:3px solid #ffd2c2}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chips button{background:var(--chip);border:none;font-size:12px;padding:6px 10px;border-radius:999px}
+  .results button{display:block;width:100%;text-align:left;border:none;border-bottom:1px solid var(--line);
+    border-radius:0;padding:7px 4px;font-size:12px;white-space:normal}
+  .card{background:var(--chip);border-radius:10px;padding:10px;margin-top:8px}
+  .card .name{font-weight:700;margin-bottom:6px}
+  .grid{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:12px}
+  .grid span:nth-child(odd){color:var(--sub)}
+  .lock{display:inline-block;margin-top:8px;font-size:11px;background:#e7f6ec;color:var(--ok);
+    padding:3px 8px;border-radius:999px;font-weight:700}
+  .check{display:flex;align-items:center;gap:6px;font-size:12px;margin:6px 0}
+  .placed-item{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:6px 0;
+    border-bottom:1px dashed var(--line);font-size:12px}
+  .verify{color:var(--ok);font-size:11px}
+  label.field{display:block;font-size:12px;color:var(--sub);margin:8px 0 4px}
+  #status{position:absolute;left:12px;top:12px;background:rgba(255,255,255,.92);border-radius:10px;
+    padding:6px 10px;font-size:12px;z-index:5;max-width:70%}
+  #toast{position:absolute;left:50%;top:52px;transform:translateX(-50%);background:rgba(20,20,20,.88);
+    color:#fff;padding:8px 14px;border-radius:999px;font-size:13px;opacity:0;transition:opacity .2s;
+    pointer-events:none;z-index:6;max-width:90%;text-align:center}
+  #toast.show{opacity:1}
+  #modeBanner{position:absolute;left:12px;bottom:36px;background:var(--accent);color:#fff;font-weight:700;
+    padding:8px 12px;border-radius:10px;display:none;z-index:5}
+  #modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:20;padding:16px}
+  #modal .box{background:#fff;border-radius:16px;max-width:560px;width:100%;padding:20px;max-height:90vh;overflow:auto}
+  .plans{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+  .plans > div{border:1px solid var(--line);border-radius:12px;padding:12px;font-size:12px;line-height:1.7}
+  .plans > div.p{border:2px solid var(--gold)}
+  .price{font-size:20px;font-weight:800}
+  .note{font-size:11px;color:var(--sub);line-height:1.6}
+  .rec{color:#d11;font-weight:700}
+  .cesium-viewer-bottom{font-size:10px}
+  @media (max-width:760px){
+    #app{flex-direction:column-reverse}
+    #panel{width:100%;height:46%;border-right:none;border-top:1px solid var(--line)}
+    .plans{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="panel">
+    <h1>どこでもビル <span style="font-size:13px;color:var(--accent)">リアル3D</span></h1>
+    <p class="tag">国交省 PLATEAU の本物そっくりな3D建物を、実寸そのままで置いてみる</p>
+    <a class="switch" href="index.html">🌍 世界の建物モード（シンプル表示）に切り替え</a>
+    <div class="plan" id="planBox"></div>
+
+    <section>
+      <div class="step">STEP 1</div>
+      <h2>持っていく建物を選ぶ（日本の約440市区町村）</h2>
+      <div class="chips" id="presets"></div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="q1" placeholder="場所を検索（例：名古屋駅）">
+        <button id="s1">検索</button>
+      </div>
+      <div class="results" id="r1"></div>
+      <p class="help">建物をクリックすると黄色になり、選択されます。<br>操作：左ドラッグ＝移動／右ドラッグ＝向きを変える（回転・傾き）／ホイール＝ズーム</p>
+      <div id="selCard"></div>
+    </section>
+
+    <section>
+      <div class="step">STEP 2</div>
+      <h2>置きたい場所へ移動</h2>
+      <div class="row">
+        <input type="text" id="q2" placeholder="置きたい場所を検索（例：自分の地元の駅）">
+        <button id="s2">検索</button>
+      </div>
+      <div class="results" id="r2"></div>
+    </section>
+
+    <section>
+      <div class="step">STEP 3</div>
+      <h2>置く</h2>
+      <label class="field">向き（回転のみ。サイズは変わりません）: <b id="rotVal">0°</b></label>
+      <input type="range" id="rot" min="0" max="359" value="0" style="width:100%">
+      <label class="check"><input type="checkbox" id="hideOverlap" checked> 置いた場所に重なる既存の建物を消す</label>
+      <label class="check"><input type="checkbox" id="moveMode"> 「引っ越し」モード（元の場所から消す）</label>
+      <div style="margin-top:10px"><button class="primary" id="placeBtn" disabled>地図をクリックして置く</button></div>
+      <div id="placedList" style="margin-top:8px"></div>
+    </section>
+
+    <section>
+      <div class="step">STEP 4</div>
+      <h2>撮影する（動画・サムネ用）</h2>
+      <div class="row" style="flex-wrap:wrap">
+        <button id="orbitBtn">ぐるっと見る</button>
+        <button id="shotBtn">画像を保存</button>
+        <button id="recBtn">動画を録画</button>
+      </div>
+      <p class="help" id="shotHelp">画像・動画の右下には、地図データの出典が自動で入ります。</p>
+    </section>
+
+    <section>
+      <h2>海外の航空写真</h2>
+      <p class="help">日本は国土地理院の航空写真を表示します。海外も写真にしたい場合は、商用利用できる MapTiler のAPIキーを入れてください（世界の建物モードと共通）。</p>
+      <div class="row">
+        <input type="password" id="mtKey" placeholder="MapTiler APIキー（任意）">
+        <button id="mtSave">適用</button>
+      </div>
+    </section>
+
+    <section class="note">
+      3D建物：出典 国土交通省 Project PLATEAU（3D都市モデル、加工して作成）<br>
+      航空写真・地図・標高（地形）：国土地理院（地理院タイル）<br>
+      建物の形・テクスチャ・高さはPLATEAUのデータをそのまま使い、位置と向きだけを変えています。AIによる推定・変形は一切していません。
+    </section>
+  </aside>
+  <div id="view">
+    <div id="cesium"></div>
+    <div id="status">読み込み中…</div>
+    <div id="toast"></div>
+    <div id="modeBanner">配置モード：置きたい場所をクリック（Escで終了）</div>
+  </div>
+</div>
+
+<div id="modal"><div class="box">
+  <h2 style="font-size:18px">プレミアムプラン</h2>
+  <div class="plans">
+    <div><b>無料</b><div class="price">0円</div>
+      ・1日3回まで配置<br>・画像保存（透かし入り）<br>・ぐるっと見る</div>
+    <div class="p"><b>プレミアム 👑</b><div class="price">480円<span style="font-size:12px">/月</span></div>
+      ・配置し放題<br>・透かしなし画像<br>・周回動画の録画（12秒）<br>・（予定）シーン保存・共有</div>
+  </div>
+  <p class="note">※ 価格は仮です。この試作版では本物の決済はまだつながっていません。下のボタンはプレミアム機能を試すためのデモで、お金はかかりません。</p>
+  <div class="row" style="margin-top:12px;justify-content:flex-end">
+    <button id="closeModal">閉じる</button>
+    <button class="gold" id="demoPremium"></button>
+  </div>
+</div></div>
+
+<script>
+(async () => {
+  const C = Cesium;
+  // 課金の仕組み：いまは一旦オフ。true にすると「無料／プレミアム」が復活します
+  const BILLING = false;
+  const FREE_LIMIT = 3;
+  const ATTRIB = '出典：国土交通省 Project PLATEAU（加工して作成）／ 国土地理院';
+  const PRESETS = [
+    ['東京都庁', 139.69170, 35.68950],
+    ['東京駅・丸の内', 139.76540, 35.68120],
+    ['横浜ランドマークタワー', 139.63148, 35.45468],
+    ['名古屋駅', 136.88160, 35.17060],
+    ['梅田スカイビル', 135.49050, 34.70530],
+  ];
+  const JAPAN = C.Rectangle.fromDegrees(122, 20, 154, 46);
+
+  // ---------- 保存（世界モードと共通。失敗しても動く） ----------
+  const store = {
+    get(k){ try { return localStorage.getItem('dkb_' + k); } catch { return null; } },
+    set(k, v){ try { localStorage.setItem('dkb_' + k, v); } catch {} },
+  };
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  const fmt = n => Number(n).toLocaleString('ja-JP', { maximumFractionDigits: 1 });
+  function toast(msg, ms = 2800){
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
+  }
+  const status = msg => { $('status').textContent = msg; };
+
+  const state = {
+    premium: !BILLING || store.get('premium') === '1', // 課金オフ中は全機能を使える
+    areas: [],           // PLATEAUの市区町村リスト
+    loaded: new Map(),   // code -> { area, tileset, offset }
+    sel: null,           // 選択中の建物
+    placing: false,
+    ghost: null,
+    placed: [],
+  };
+
+  // ---------- 課金（デモ・世界モードと共通） ----------
+  function usage(){
+    const today = new Date().toISOString().slice(0, 10);
+    let u; try { u = JSON.parse(store.get('usage') || '{}'); } catch { u = {}; }
+    if (u.d !== today) u = { d: today, n: 0 };
+    return u;
+  }
+  function renderPlan(){
+    if (!BILLING){ $('planBox').style.display = 'none'; return; }
+    $('recBtn').textContent = '動画を録画 👑';
+    $('shotHelp').textContent = '無料版の画像には透かしが入ります。動画録画・透かしなしはプレミアム機能です。';
+    const box = $('planBox');
+    if (state.premium){
+      box.className = 'plan premium';
+      box.innerHTML = '<div><b>👑 プレミアム（デモ）</b><br>配置し放題・透かしなし</div><button class="small" id="planBtn">プラン</button>';
+    } else {
+      box.className = 'plan';
+      box.innerHTML = `<div><b>無料プラン</b><br>今日あと <b>${Math.max(0, FREE_LIMIT - usage().n)}</b> 回置けます</div><button class="gold small" id="planBtn">👑 アップグレード</button>`;
+    }
+    $('planBtn').onclick = openModal;
+    $('demoPremium').textContent = state.premium ? '無料プランに戻す（デモ）' : 'プレミアムを試す（デモ・無料）';
+  }
+  function openModal(){ $('modal').style.display = 'flex'; }
+  $('closeModal').onclick = () => $('modal').style.display = 'none';
+  $('modal').onclick = e => { if (e.target.id === 'modal') $('modal').style.display = 'none'; };
+  $('demoPremium').onclick = () => {
+    state.premium = !state.premium; store.set('premium', state.premium ? '1' : '0');
+    renderPlan(); $('modal').style.display = 'none';
+    toast(state.premium ? 'プレミアム機能をオンにしました（デモ）' : '無料プランに戻しました');
+  };
+  renderPlan();
+
+  // ---------- 3D地球儀 ----------
+  const gsi = (id, ext, extra = {}) => new C.UrlTemplateImageryProvider({
+    url: `https://cyberjapandata.gsi.go.jp/xyz/${id}/{z}/{x}/{y}.${ext}`,
+    credit: new C.Credit('<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">国土地理院</a>'),
+    maximumLevel: 18, ...extra,
+  });
+  // ---------- 地形（国土地理院の標高タイルで坂や山を立体に） ----------
+  // 標高タイルは「海面からの高さ（標高）」。PNGの色に高さが入っている（0.01m単位）。
+  class GsiTerrainProvider {
+    constructor(){
+      this.tilingScheme = new C.WebMercatorTilingScheme();
+      this.errorEvent = new C.Event();
+      this.credit = new C.Credit('国土地理院 標高タイル');
+      this.hasWaterMask = false; this.hasVertexNormals = false;
+      this.availability = undefined; this.ready = true;
+      this.maxLevel = 14; this.size = 65;
+      this.lv0 = C.TerrainProvider.getEstimatedLevelZeroGeometricErrorForAHeightmap(
+        this.tilingScheme.ellipsoid, this.size, this.tilingScheme.getNumberOfXTilesAtLevel(0));
+      this.canvas = document.createElement('canvas'); this.canvas.width = this.canvas.height = 256;
+      this.ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+    }
+    getLevelMaximumGeometricError(l){ return this.lv0 / (1 << l); }
+    getTileDataAvailable(x, y, l){ return l <= this.maxLevel; }
+    loadTileDataAvailability(){ return undefined; }
+    flat(l){
+      return new C.HeightmapTerrainData({ buffer: new Float32Array(this.size * this.size),
+        width: this.size, height: this.size, childTileMask: l < this.maxLevel ? 15 : 0 });
+    }
+    requestTileGeometry(x, y, l, request){
+      const rect = this.tilingScheme.tileXYToRectangle(x, y, l);
+      if (l < 1 || !C.Rectangle.intersection(rect, JAPAN)) return Promise.resolve(this.flat(l));
+      const p = new C.Resource({ url: `https://cyberjapandata.gsi.go.jp/xyz/dem_png/${l}/${x}/${y}.png`, request })
+        .fetchImage({ preferImageBitmap: true });
+      if (!p) return undefined; // 混雑中。Cesiumがあとで再試行する
+      return p.then(img => {
+        const n = this.size, ctx = this.ctx;
+        ctx.clearRect(0, 0, 256, 256); ctx.drawImage(img, 0, 0);
+        const px = ctx.getImageData(0, 0, 256, 256).data;
+        const buf = new Float32Array(n * n);
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++){
+          const k = (Math.min(255, Math.round(j * 255 / (n - 1))) * 256 + Math.min(255, Math.round(i * 255 / (n - 1)))) * 4;
+          const v = px[k] * 65536 + px[k + 1] * 256 + px[k + 2];
+          buf[j * n + i] = v < 8388608 ? v * 0.01 : v === 8388608 ? 0 : (v - 16777216) * 0.01;
+        }
+        return new C.HeightmapTerrainData({ buffer: buf, width: n, height: n, childTileMask: l < this.maxLevel ? 15 : 0 });
+      }).catch(() => this.flat(l)); // 海など標高データがない場所は0m
+    }
+  }
+
+  const viewer = new C.Viewer('cesium', {
+    baseLayer: new C.ImageryLayer(gsi('std', 'png', { maximumLevel: 18 })),
+    terrainProvider: new GsiTerrainProvider(),
+    geocoder: false, baseLayerPicker: false, timeline: false, animation: false, homeButton: false,
+    sceneModePicker: false, navigationHelpButton: false, fullscreenButton: false,
+    infoBox: false, selectionIndicator: false,
+    contextOptions: { webgl: { preserveDrawingBuffer: true } },
+  });
+  window._viewer = viewer; // デバッグ用
+  const scene = viewer.scene;
+  scene.globe.depthTestAgainstTerrain = true; // 山の向こう側や斜面に埋まった部分は隠れる
+
+  // 画面上の点 → 地形の上の位置（坂や山の高さ込み）
+  function pickGround(winPos){
+    const ray = viewer.camera.getPickRay(winPos);
+    const p = ray && scene.globe.pick(ray, scene);
+    return p ? C.Cartographic.fromCartesian(p) : null;
+  }
+  // 建物の足あと（メートル座標）のうち、いちばん低い地面の高さ。斜面では低い側に合わせる＝浮かない
+  function footGround(centerCart, foot, rotDeg){
+    const enu = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromRadians(centerCart.longitude, centerCart.latitude, 0));
+    const r = C.Math.toRadians(-rotDeg), c = Math.cos(r), s = Math.sin(r);
+    const stride = Math.max(1, Math.floor(foot.length / 60));
+    let min = Infinity;
+    const pts = foot.length ? foot : [[0, 0]];
+    for (let i = 0; i < pts.length; i += stride){
+      const [x, y] = pts[i];
+      const w = C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(x*c - y*s, x*s + y*c, 0), new C.Cartesian3());
+      const h = scene.globe.getHeight(C.Cartographic.fromCartesian(w));
+      if (h !== undefined) min = Math.min(min, h);
+    }
+    if (!isFinite(min)){ const h = scene.globe.getHeight(centerCart); min = h !== undefined ? h : null; }
+    return min; // 地形がまだ読み込まれていなければ null
+  }
+  viewer.screenSpaceEventHandler.removeInputAction(C.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+  // マウス操作：右ドラッグ＝向きを変える（回転・傾き）、ホイール＝ズーム
+  const ctrl = scene.screenSpaceCameraController;
+  const E = C.CameraEventType, K = C.KeyboardEventModifier;
+  ctrl.tiltEventTypes = [E.RIGHT_DRAG, E.MIDDLE_DRAG, E.PINCH, { eventType: E.LEFT_DRAG, modifier: K.CTRL }];
+  ctrl.zoomEventTypes = [E.WHEEL, E.PINCH, { eventType: E.LEFT_DRAG, modifier: K.SHIFT }];
+  scene.canvas.addEventListener('contextmenu', e => e.preventDefault()); // 右クリックメニューを出さない
+  let satLayer = null;
+  const photoLayer = viewer.imageryLayers.addImageryProvider(gsi('seamlessphoto', 'jpg', { rectangle: JAPAN }));
+  function setSatellite(key){
+    if (satLayer){ viewer.imageryLayers.remove(satLayer); satLayer = null; }
+    if (!key) return;
+    satLayer = viewer.imageryLayers.addImageryProvider(new C.UrlTemplateImageryProvider({
+      url: `https://api.maptiler.com/tiles/satellite-v2/{z}/{x}/{y}.jpg?key=${encodeURIComponent(key)}`,
+      tileWidth: 512, tileHeight: 512, maximumLevel: 20,
+      credit: new C.Credit('© MapTiler © OpenStreetMap contributors'),
+    }), 1);
+    viewer.imageryLayers.raiseToTop(photoLayer);
+  }
+  const savedKey = store.get('mtkey'); if (savedKey){ $('mtKey').value = savedKey; setSatellite(savedKey); }
+  $('mtSave').onclick = () => { const k = $('mtKey').value.trim(); store.set('mtkey', k); setSatellite(k); toast(k ? '海外の衛星写真をオンにしました' : 'オフにしました'); };
+
+  async function flyTo(lon, lat){
+    // 山の中にカメラが埋まらないよう、先にその場所の標高を調べる
+    let h = 0;
+    try {
+      const [c] = await Promise.race([
+        C.sampleTerrain(viewer.terrainProvider, 12, [C.Cartographic.fromDegrees(lon, lat)]),
+        new Promise((_, rej) => setTimeout(rej, 2500)),
+      ]);
+      h = c.height || 0;
+    } catch {}
+    viewer.camera.flyToBoundingSphere(new C.BoundingSphere(C.Cartesian3.fromDegrees(lon, lat, h + 60), 150), {
+      offset: new C.HeadingPitchRange(C.Math.toRadians(-20), C.Math.toRadians(-28), 900), duration: 2,
+    });
+  }
+
+  // ---------- PLATEAUの読み込み（見ている場所の市区町村を自動で） ----------
+  try { state.areas = await (await fetch('plateau-areas.json')).json(); }
+  catch { status('PLATEAUの一覧を読み込めませんでした'); }
+
+  function viewCenter(){
+    const c = scene.canvas;
+    const p = viewer.camera.pickEllipsoid(new C.Cartesian2(c.clientWidth / 2, c.clientHeight / 2));
+    const carto = C.Cartographic.fromCartesian(p || viewer.camera.position);
+    return { lon: C.Math.toDegrees(carto.longitude), lat: C.Math.toDegrees(carto.latitude) };
+  }
+
+  async function loadArea(area){
+    const rec = { area, tileset: null, offset: 0 };
+    state.loaded.set(area.c, rec);
+    try {
+      const ts = await C.Cesium3DTileset.fromUrl(area.u, { maximumScreenSpaceError: 12 });
+      if (state.loaded.get(area.c) !== rec){ ts.destroy(); return; }
+      rec.tileset = ts; ts._dkbArea = rec;
+      // PLATEAUの高さは「楕円体高」＝標高＋ジオイド高。地形は標高なので、ジオイド高のぶん下げてそろえる
+      rec.offset = area.g ?? 36.5;
+      const center = C.Cartesian3.fromDegrees((area.b[0] + area.b[2]) / 2, (area.b[1] + area.b[3]) / 2, 0);
+      const n = C.Ellipsoid.WGS84.geodeticSurfaceNormal(center, new C.Cartesian3());
+      ts.modelMatrix = C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(n, -rec.offset, n));
+      scene.primitives.add(ts);
+      refreshStyles();
+      updateStatus();
+    } catch (e) { console.warn('PLATEAU load failed', area.n, e); state.loaded.delete(area.c); }
+  }
+  function unloadArea(code){
+    const rec = state.loaded.get(code); state.loaded.delete(code);
+    if (rec?.tileset) scene.primitives.remove(rec.tileset);
+  }
+
+  function updateAreas(){
+    const camH = viewer.camera.positionCartographic.height;
+    const { lon, lat } = viewCenter();
+    const hits = camH > 20000 ? [] : state.areas
+      .filter(a => lon >= a.b[0] - 0.02 && lon <= a.b[2] + 0.02 && lat >= a.b[1] - 0.02 && lat <= a.b[3] + 0.02)
+      .map(a => ({ a, inside: lon >= a.b[0] && lon <= a.b[2] && lat >= a.b[1] && lat <= a.b[3] ? 0 : 1,
+        size: (a.b[2]-a.b[0])*(a.b[3]-a.b[1]) }))
+      .sort((x, y) => x.inside - y.inside || x.size - y.size) // 中心が入っている区を優先
+      .slice(0, 4).map(x => x.a);
+    const want = new Set(hits.map(a => a.c));
+    if (state.sel) want.add(state.sel.areaCode); // 選択中の建物の区は残す
+    [...state.loaded.keys()].forEach(code => { if (!want.has(code)) unloadArea(code); });
+    hits.forEach(a => { if (!state.loaded.has(a.c)) loadArea(a); });
+    updateStatus(camH);
+  }
+  // 画面の中心の地名を調べる（同じ場所は1回だけ・1秒に1回まで）
+  const rev = { t: 0, key: '', text: '' };
+  async function placeName(lon, lat){
+    const key = lon.toFixed(3) + ',' + lat.toFixed(3);
+    if (key === rev.key) return rev.text;
+    const wait = 1100 - (Date.now() - rev.t);
+    if (wait > 0) await new Promise(r => setTimeout(r, wait));
+    rev.t = Date.now();
+    try {
+      const j = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=ja&lat=${lat}&lon=${lon}`)).json();
+      const a = j.address || {};
+      const text = [a.province || a.state, a.city || a.county, a.city_district || a.suburb || a.town || a.village].filter(Boolean).join('');
+      Object.assign(rev, { key, text });
+      return text;
+    } catch { return ''; }
+  }
+
+  // 上の表示：いま見ている場所（画面の中心）だけを出す
+  let statusSeq = 0;
+  async function updateStatus(camH = viewer.camera.positionCartographic.height){
+    const seq = ++statusSeq;
+    if (camH > 20000) return status('ズームすると、その場所のPLATEAU 3D建物が表示されます');
+    const { lon, lat } = viewCenter();
+    const L = C.Math.toRadians(lon), B = C.Math.toRadians(lat);
+    const label = a => `（PLATEAU LOD${a.l}${a.t ? '・写真付き' : ''}）`;
+    const name = await placeName(lon, lat); // 地名で判定（区の境目でも正確）
+    if (seq !== statusSeq) return; // その間にカメラが動いた
+    // 地名の書き方の違い（「東京都」が付かない等）を吸収：範囲内の区で、市区町村名が地名に含まれるものを選ぶ
+    const muni = n => n.replace(/^(北海道|東京都|京都府|大阪府|.{2,3}県)/, '');
+    const match = name && state.areas
+      .filter(a => lon >= a.b[0] && lon <= a.b[2] && lat >= a.b[1] && lat <= a.b[3])
+      .filter(a => name.includes(muni(a.n)))
+      .sort((x, y) => y.n.length - x.n.length)[0];
+    if (match) return status(`📍 ${match.n}${label(match)}`);
+    if (!name){
+      // 地名が取れないとき：画面の中心に建物データがある区で代用
+      const rec = [...state.loaded.values()].find(r => r.tileset?.root && finestTiles(r.tileset.root, [L, B, L, B]).length);
+      if (rec) return status(`📍 ${rec.area.n}${label(rec.area)}`);
+    }
+    status(match ? `📍 ${name}${label(match)}` : `📍 ${name || 'この場所'}（PLATEAUの建物データなし・建物を置くことはできます）`);
+  }
+  viewer.camera.moveEnd.addEventListener(updateAreas);
+
+  // ---------- 表示スタイル（選択中は黄色、隠す建物は非表示） ----------
+  function hiddenIds(){
+    const s = new Set();
+    state.placed.forEach(p => p.hid.forEach(id => s.add(id)));
+    if (state.ghost?.hideSource && state.sel) s.add(state.sel.gmlId);
+    return s;
+  }
+  const q = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+  function refreshStyles(){
+    const hid = [...hiddenIds()].map(id => ['${gml_id} === ' + q(id), 'false']);
+    const color = state.sel ? [['${gml_id} === ' + q(state.sel.gmlId), "color('#ffd400')"]] : [];
+    state.loaded.forEach(rec => {
+      if (!rec.tileset) return;
+      rec.tileset.style = new C.Cesium3DTileStyle({
+        show: { conditions: [...hid, ['true', 'true']] },
+        color: { conditions: [...color, ['true', "color('white')"]] },
+      });
+    });
+  }
+
+  // ---------- STEP1: 建物を選ぶ ----------
+  const prop = (f, ...keys) => { for (const k of keys){ const v = f.getProperty(k); if (v !== undefined && v !== null && v !== '') return v; } return undefined; };
+
+  // 光線で建物を調べる間は地形を描かない（地形ごと計算すると非常に重くなるため）
+  // 置いた建物（コピー）も一時的に非表示にして、元からある建物だけに光線を当てる
+  function withoutGlobe(fn){
+    const g = scene.globe.show; scene.globe.show = false;
+    const copies = state.placed.map(p => p.tileset).concat(state.ghost?.tileset || []).filter(t => t.show);
+    copies.forEach(t => t.show = false);
+    try { return fn(); } finally { scene.globe.show = g; copies.forEach(t => t.show = true); }
+  }
+
+  // 真上から光線を当てて、建物の屋根の高さと形（足あと）を測る
+  function survey(feature, center, rec){ return withoutGlobe(() => surveyRaw(feature, center, rec)); }
+  function surveyRaw(feature, center, rec){
+    const gml = feature.getProperty('gml_id');
+    const area = Number(prop(feature, 'uro:BuildingDetailAttribute_uro:buildingRoofEdgeArea')) || 900;
+    const R = Math.min(160, Math.max(18, Math.sqrt(area) * 1.1));
+    const N = 8, enu = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromRadians(center.longitude, center.latitude, 0));
+    const down = C.Cartesian3.negate(C.Ellipsoid.WGS84.geodeticSurfaceNormal(C.Cartesian3.fromRadians(center.longitude, center.latitude, 0), new C.Cartesian3()), new C.Cartesian3());
+    const up = C.Cartesian3.negate(down, new C.Cartesian3());
+    const isMe = hit => hit && hit.object instanceof C.Cesium3DTileFeature && hit.object.getProperty('gml_id') === gml && hit.position;
+    const pts = []; let top = -Infinity, bottom = Infinity;
+    for (let i = -N; i <= N; i++) for (let j = -N; j <= N; j++){
+      const x = i * R / N, y = j * R / N;
+      const ground = C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(x, y, 0), new C.Cartesian3());
+      // 真上から → 屋根の高さ
+      const hit = scene.pickFromRay(new C.Ray(C.Cartesian3.add(ground, C.Cartesian3.multiplyByScalar(down, -9000, new C.Cartesian3()), new C.Cartesian3()), down));
+      if (!isMe(hit)) continue;
+      top = Math.max(top, C.Cartographic.fromCartesian(hit.position).height + rec.offset); // 元データの高さに戻す
+      pts.push([x, y]);
+      // 真下から → 建物モデルの底の高さ（地面に接している面）
+      const hit2 = scene.pickFromRay(new C.Ray(C.Cartesian3.add(ground, C.Cartesian3.multiplyByScalar(down, 2000, new C.Cartesian3()), new C.Cartesian3()), up));
+      if (isMe(hit2)) bottom = Math.min(bottom, C.Cartographic.fromCartesian(hit2.position).height + rec.offset);
+    }
+    return { pts, top, bottom, step: R / N };
+  }
+
+  // PLATEAUは同じ建物を「遠景用の粗いモデル」〜「最も精細なモデル」まで何段階も持っている。
+  // クリックした時に表示されていたのが粗い段階でも、建物の中心を含む一番細かい段階までたどってコピーする
+  // rect = 建物の足あとの範囲 [西,南,東,北]（ラジアン）。範囲に重なるタイルを一番細かい段階までたどる
+  const regionHits = (t, rect) => {
+    const r = t._header?.boundingVolume?.region;
+    return !r || !(r[2] < rect[0] || r[0] > rect[2] || r[3] < rect[1] || r[1] > rect[3]);
+  };
+  const tileUrl = t => t._contentResource?.url || (t.contentReady ? t.content?.url : null);
+  const isModel = u => /\.(b3dm|glb|gltf|cmpt|i3dm)(\?|$)/i.test(u || '');
+  function finestTiles(tile, rect){
+    const deeper = (tile.children || []).filter(c => regionHits(c, rect)).flatMap(k => finestTiles(k, rect));
+    if (deeper.length) return deeper;
+    return isModel(tileUrl(tile)) ? [tile] : [];
+  }
+  function footRect(centerCart, foot, pad){
+    const enu = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromRadians(centerCart.longitude, centerCart.latitude, 0));
+    const rect = [Infinity, Infinity, -Infinity, -Infinity];
+    (foot.length ? foot : [[0, 0]]).forEach(([x, y]) => [[-pad, -pad], [pad, pad]].forEach(([dx, dy]) => {
+      const c = C.Cartographic.fromCartesian(C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(x + dx, y + dy, 0), new C.Cartesian3()));
+      rect[0] = Math.min(rect[0], c.longitude); rect[1] = Math.min(rect[1], c.latitude);
+      rect[2] = Math.max(rect[2], c.longitude); rect[3] = Math.max(rect[3], c.latitude);
+    }));
+    return rect;
+  }
+
+  async function selectFeature(feature, clickPos){
+    const ts = feature.tileset, rec = ts._dkbArea;
+    if (!rec) return toast('置いた建物です。削除は左の一覧から');
+    const tile = feature.content.tile;
+    const gmlId = feature.getProperty('gml_id');
+    if (!gmlId) return toast('この建物はIDがないため選べません');
+    const picked = scene.pickPosition(clickPos);
+    const c0 = C.Cartographic.fromCartesian(picked || C.Cartesian3.fromDegrees(0, 0));
+    status('建物の形を測っています…');
+    await new Promise(r => setTimeout(r, 30));
+    const sv = survey(feature, c0, rec);
+    // 足あとの中心を、建物の基準点にする
+    let cx = 0, cy = 0; sv.pts.forEach(p => { cx += p[0]; cy += p[1]; });
+    if (sv.pts.length){ cx /= sv.pts.length; cy /= sv.pts.length; }
+    const enu0 = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromRadians(c0.longitude, c0.latitude, 0));
+    const centerCart = C.Cartographic.fromCartesian(C.Matrix4.multiplyByPoint(enu0, new C.Cartesian3(cx, cy, 0), new C.Cartesian3()));
+    const mH = Number(prop(feature, 'bldg:measuredHeight', '計測高さ'));
+    const region = tile._header?.boundingVolume?.region;
+    const tileMin = region ? region[4] : rec.offset;
+    // 建物の地面の高さ（元データの楕円体高）＝足あとの下の一番低い地形の標高＋ジオイド高
+    const foot = sv.pts.map(p => [p[0] - cx, p[1] - cy]);
+    const ground = footGround(centerCart, foot, 0);
+    // いちばん正確なのは「3Dモデル自身の底」。取れないときだけ地形や記載値から求める
+    let base, baseSrc;
+    if (isFinite(sv.bottom)){ base = sv.bottom; baseSrc = 'model'; }
+    else if (ground !== null){ base = ground + rec.offset; baseSrc = 'terrain'; }
+    else { base = tileMin; if (isFinite(sv.top) && mH > 0) base = Math.max(tileMin, sv.top - mH); baseSrc = 'tile'; }
+    const modelH = isFinite(sv.top) ? sv.top - base : null; // 3Dモデルを実際に測った高さ
+    state.sel = {
+      gmlId, areaCode: rec.area.c, areaName: rec.area.n, lod: rec.area.l,
+      name: prop(feature, 'gml:name', '名称') || '',
+      usage: prop(feature, 'bldg:usage', '用途') || '',
+      address: prop(feature, 'bldg:address', '住所') || '',
+      height: modelH ?? (mH > 0 ? mH : null), modelH, attrH: mH > 0 ? mH : null, baseSrc,
+      storeys: prop(feature, 'bldg:storeysAboveGround', '地上階数'),
+      area: Number(prop(feature, 'uro:BuildingDetailAttribute_uro:buildingRoofEdgeArea')) || null,
+      pieces: (() => {
+        const fine = finestTiles(tile, footRect(centerCart, foot, sv.step));
+        return (fine.length ? fine : [tile]).map(t => ({
+          url: tileUrl(t) || feature.content.url,
+          bv: t._header?.boundingVolume || { sphere: [...C.Cartesian3.pack(t.boundingSphere.center, []), t.boundingSphere.radius + 200] },
+        }));
+      })(),
+      anchor: C.Cartesian3.fromRadians(centerCart.longitude, centerCart.latitude, base),
+      foot,
+      footStep: sv.step,
+    };
+    refreshStyles(); renderSel(); updateStatus();
+    if (state.placing) { setPlacing(false); }
+  }
+
+  function renderSel(){
+    const s = state.sel, el = $('selCard');
+    if (!s){ el.innerHTML = ''; $('placeBtn').disabled = true; return; }
+    const xs = s.foot.map(p => p[0]), ys = s.foot.map(p => p[1]);
+    const w = xs.length ? Math.max(...xs) - Math.min(...xs) + s.footStep : null;
+    const d = ys.length ? Math.max(...ys) - Math.min(...ys) + s.footStep : null;
+    el.innerHTML = `<div class="card">
+      <div class="name">${esc(s.name || s.usage || '選択した建物')}</div>
+      <div class="grid">
+        <span>高さ</span><span><b>${s.height ? fmt(s.height) + ' m' : '—'}</b>${s.modelH ? '（3Dモデルを実測）' : '（PLATEAU記載値）'}</span>
+        ${s.modelH && s.attrH ? `<span>記載値</span><span>${fmt(s.attrH)} m（PLATEAUの属性データ）${Math.abs(s.attrH - s.modelH) > 3 ? '<br><span style="color:var(--sub)">※記載値は航空レーザー測量の代表値で、屋上設備やアンテナを含まないことがあります。置かれる建物は3Dモデルの形そのままです。</span>' : ''}</span>` : ''}
+        ${s.storeys ? `<span>階数</span><span>地上${esc(s.storeys)}階</span>` : ''}
+        ${s.area ? `<span>屋根の面積</span><span>${fmt(s.area)} m²</span>` : ''}
+        ${w ? `<span>おおよその幅</span><span>東西 約${fmt(w)} m × 南北 約${fmt(d)} m</span>` : ''}
+        ${s.address ? `<span>住所</span><span>${esc(s.address)}</span>` : ''}
+        <span>データ</span><span>${esc(s.areaName)}（LOD${s.lod}）</span>
+      </div>
+      <span class="lock">🔒 形・高さ・テクスチャはPLATEAUのまま固定</span>
+      <div style="margin-top:8px"><button class="small" id="clearSel">選択を解除</button></div>
+    </div>`;
+    $('clearSel').onclick = () => { setPlacing(false); state.sel = null; refreshStyles(); renderSel(); updateAreas(); };
+    $('placeBtn').disabled = false;
+  }
+
+  // ---------- STEP2: 検索 ----------
+  async function search(qEl, outEl){
+    const qv = qEl.value.trim(); if (!qv) return;
+    outEl.innerHTML = '<p class="help">検索中…</p>';
+    try {
+      const list = await (await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=ja&q=${encodeURIComponent(qv)}`)).json();
+      if (!list.length){ outEl.innerHTML = '<p class="help">見つかりませんでした</p>'; return; }
+      outEl.innerHTML = '';
+      list.forEach(it => {
+        const b = document.createElement('button'); b.textContent = it.display_name;
+        b.onclick = () => { flyTo(+it.lon, +it.lat); outEl.innerHTML = ''; };
+        outEl.appendChild(b);
+      });
+    } catch { outEl.innerHTML = '<p class="help">検索に失敗しました。少し待って再度お試しください。</p>'; }
+  }
+  $('s1').onclick = () => search($('q1'), $('r1'));
+  $('s2').onclick = () => search($('q2'), $('r2'));
+  $('q1').onkeydown = e => { if (e.key === 'Enter') search($('q1'), $('r1')); };
+  $('q2').onkeydown = e => { if (e.key === 'Enter') search($('q2'), $('r2')); };
+  PRESETS.forEach(([n, lon, lat]) => {
+    const b = document.createElement('button'); b.textContent = n;
+    b.onclick = () => { flyTo(lon, lat); toast(`${n}付近へ移動します。建物をクリックして選んでください`); };
+    $('presets').appendChild(b);
+  });
+
+  // ---------- STEP3: 置く ----------
+  // 元の場所の「東・北・上」の座標系 → 置き先の「東・北・上」へ。回転と移動だけで、拡大縮小はゼロ
+  function placementMatrix(destCart, rotDeg, destH){
+    const dest = C.Cartesian3.fromRadians(destCart.longitude, destCart.latitude, destH);
+    const toDest = C.Transforms.eastNorthUpToFixedFrame(dest);
+    const rot = C.Matrix4.fromRotationTranslation(C.Matrix3.fromRotationZ(C.Math.toRadians(-rotDeg)));
+    const fromSrc = C.Matrix4.inverseTransformation(C.Transforms.eastNorthUpToFixedFrame(state.sel.anchor), new C.Matrix4());
+    const m = C.Matrix4.multiply(toDest, rot, new C.Matrix4());
+    return C.Matrix4.multiply(m, fromSrc, m);
+  }
+  function scaleOf(m){
+    const s = C.Matrix4.getScale(m, new C.Cartesian3());
+    return Math.max(Math.abs(s.x - 1), Math.abs(s.y - 1), Math.abs(s.z - 1));
+  }
+
+  async function loadCopy(pieces){
+    const json = { asset: { version: '1.0' }, geometricError: 100000,
+      // 親の geometricError を大きくして「必ず子（精細モデル）まで読み込む」ようにする
+      root: { boundingVolume: pieces[0].bv, geometricError: 100000, refine: 'ADD',
+        children: pieces.map(p => ({ boundingVolume: p.bv, geometricError: 0, content: { uri: p.url } })) } };
+    if (pieces.length === 1) json.root = { boundingVolume: pieces[0].bv, geometricError: 0, refine: 'ADD', content: { uri: pieces[0].url } };
+    else json.root.boundingVolume = { sphere: unionSphere(pieces) };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/json' }));
+    return C.Cesium3DTileset.fromUrl(url);
+  }
+  function unionSphere(pieces){
+    const spheres = pieces.map(p => p.bv.region
+      ? C.BoundingSphere.fromRectangle3D(new C.Rectangle(...p.bv.region.slice(0, 4)), C.Ellipsoid.WGS84, p.bv.region[5])
+      : new C.BoundingSphere(C.Cartesian3.unpack(p.bv.sphere), p.bv.sphere[3]));
+    const s = spheres.reduce((a, b) => C.BoundingSphere.union(a, b));
+    return [...C.Cartesian3.pack(s.center, []), s.radius + 300];
+  }
+  async function makeCopy(sel, alpha){
+    const ts = await loadCopy(sel.pieces);
+    ts.style = new C.Cesium3DTileStyle({
+      show: '${gml_id} === ' + q(sel.gmlId),
+      color: alpha < 1 ? `color('#ffffff', ${alpha})` : "color('white')",
+    });
+    ts.show = false;
+    scene.primitives.add(ts);
+    return ts;
+  }
+
+  async function setPlacing(on){
+    if (on && !state.sel) return;
+    state.placing = on;
+    $('placeBtn').classList.toggle('active', on);
+    $('placeBtn').textContent = on ? '配置モード中（もう一度押すと終了）' : '地図をクリックして置く';
+    $('modeBanner').style.display = on ? 'block' : 'none';
+    scene.canvas.style.cursor = on ? 'crosshair' : '';
+    if (!on && state.ghost){ scene.primitives.remove(state.ghost.tileset); state.ghost = null; }
+    if (on && !state.ghost){
+      const g = { tileset: null, sel: state.sel };
+      state.ghost = g;
+      try { g.tileset = await makeCopy(state.sel, 0.6); } catch (e) { console.warn(e); toast('建物データの読み込みに失敗しました'); }
+      if (state.ghost !== g && g.tileset) scene.primitives.remove(g.tileset);
+    }
+  }
+  $('placeBtn').onclick = () => setPlacing(!state.placing);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') setPlacing(false); });
+  $('rot').oninput = () => { $('rotVal').textContent = $('rot').value + '°'; };
+
+  const handler = new C.ScreenSpaceEventHandler(scene.canvas);
+  let moveRaf = 0, lastMove = null;
+  handler.setInputAction(m => {
+    if (!state.placing || !state.ghost?.tileset) return;
+    lastMove = m.endPosition;
+    cancelAnimationFrame(moveRaf);
+    moveRaf = requestAnimationFrame(() => {
+      const cart = pickGround(lastMove);
+      if (!cart || !state.ghost?.tileset) return;
+      const rot = +$('rot').value;
+      const h = footGround(cart, state.sel.foot, rot) ?? cart.height;
+      state.ghost.tileset.modelMatrix = placementMatrix(cart, rot, h);
+      state.ghost.tileset.show = true;
+    });
+  }, C.ScreenSpaceEventType.MOUSE_MOVE);
+
+  handler.setInputAction(async click => {
+    if (state.placing) return place(click.position);
+    const f = scene.pick(click.position);
+    if (f instanceof C.Cesium3DTileFeature) return selectFeature(f, click.position);
+    if (viewer.camera.positionCartographic.height > 20000) return toast('もっとズームしてから建物をクリックしてください');
+    toast('そこには建物がありません（PLATEAUの3D建物をクリックしてください）');
+  }, C.ScreenSpaceEventType.LEFT_CLICK);
+
+  async function place(pos){
+    const g = state.ghost;
+    if (!g?.tileset) return toast('建物を読み込み中です…');
+    if (!state.premium){
+      const u = usage();
+      if (u.n >= FREE_LIMIT){ setPlacing(false); openModal(); return toast('無料プランの今日の配置回数を使い切りました'); }
+      u.n++; store.set('usage', JSON.stringify(u));
+    }
+    const destCart = pickGround(pos); if (!destCart) return;
+    const rot = +$('rot').value;
+    const destH = footGround(destCart, state.sel.foot, rot) ?? destCart.height;
+    const m = placementMatrix(destCart, rot, destH);
+    const ts = g.tileset; ts.modelMatrix = m; ts.show = true;
+    ts.style = new C.Cesium3DTileStyle({ show: '${gml_id} === ' + q(state.sel.gmlId), color: "color('white')" });
+    state.ghost = null;
+
+    const hid = new Set();
+    if ($('moveMode').checked) hid.add(state.sel.gmlId);
+    const item = { tileset: ts, name: state.sel.name || state.sel.usage || '建物', height: state.sel.height,
+      dest: C.Cartesian3.fromRadians(destCart.longitude, destCart.latitude, destH), destH, scaleErr: scaleOf(m), hid: [] };
+    state.placed.push(item);
+    if ($('hideOverlap').checked){
+      // 置いた建物の足あとの真下にある既存の建物を探して隠す
+      const enu = C.Transforms.eastNorthUpToFixedFrame(item.dest);
+      const down = C.Cartesian3.negate(C.Ellipsoid.WGS84.geodeticSurfaceNormal(item.dest, new C.Cartesian3()), new C.Cartesian3());
+      const r = C.Math.toRadians(-rot), c = Math.cos(r), s = Math.sin(r);
+      withoutGlobe(() => state.sel.foot.forEach(([x, y]) => {
+        const g2 = C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(x*c - y*s, x*s + y*c, 0), new C.Cartesian3());
+        const origin = C.Cartesian3.add(g2, C.Cartesian3.multiplyByScalar(down, -9000, new C.Cartesian3()), new C.Cartesian3());
+        const hit = scene.pickFromRay(new C.Ray(origin, down));
+        const id = hit?.object instanceof C.Cesium3DTileFeature && hit.object.tileset._dkbArea && hit.object.getProperty('gml_id');
+        if (id && id !== state.sel.gmlId) hid.add(id);
+      }));
+    }
+    item.hid = [...hid];
+    refreshStyles(); renderPlaced(); renderPlan();
+    toast('置きました！ もう一度クリックすると、さらに置けます');
+    if (state.placing){ state.placing = false; setPlacing(true); }
+  }
+
+  function renderPlaced(){
+    $('placedList').innerHTML = state.placed.map((p, i) => `<div class="placed-item"><div><b>${esc(p.name)}</b><br>
+      <span class="verify">✔ 実寸チェック：拡大率 ${(1 + p.scaleErr).toFixed(6)} 倍（変形なし）・高さ ${p.height ? fmt(p.height) + ' m' : '—'}${p.hid.length ? `・既存${p.hid.length}棟を非表示` : ''}</span></div>
+      <div class="row"><button class="small" data-go="${i}">見る</button><button class="small" data-del="${i}">削除</button></div></div>`).join('');
+    $('placedList').querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+      const [p] = state.placed.splice(+b.dataset.del, 1); scene.primitives.remove(p.tileset); refreshStyles(); renderPlaced();
+    });
+    $('placedList').querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
+      const c = C.Cartographic.fromCartesian(state.placed[+b.dataset.go].dest);
+      flyTo(C.Math.toDegrees(c.longitude), C.Math.toDegrees(c.latitude));
+    });
+  }
+
+  // ---------- STEP4: 撮影 ----------
+  function orbit(seconds, onFrame){
+    const last = state.placed[state.placed.length - 1];
+    const h = last?.height || 60;
+    const lc = last && C.Cartographic.fromCartesian(last.dest);
+    const target = last ? C.Cartesian3.fromRadians(lc.longitude, lc.latitude, last.destH + h * 0.45)
+      : viewer.camera.pickEllipsoid(new C.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2));
+    if (!target) return Promise.resolve();
+    const range = Math.max(h * 3.2, 350), pitch = C.Math.toRadians(-22), h0 = viewer.camera.heading;
+    return new Promise(res => {
+      const start = performance.now();
+      const step = now => {
+        const t = Math.min(1, (now - start) / (seconds * 1000));
+        viewer.camera.lookAt(target, new C.HeadingPitchRange(h0 + t * Math.PI * 2, pitch, range));
+        onFrame && onFrame();
+        if (t < 1) requestAnimationFrame(step);
+        else { viewer.camera.lookAtTransform(C.Matrix4.IDENTITY); res(); }
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  $('orbitBtn').onclick = () => orbit(12);
+
+  function compose(ctx, w, h, src){
+    ctx.drawImage(src, 0, 0, w, h);
+    const s = Math.max(12, Math.round(w / 90));
+    ctx.font = `${s}px sans-serif`; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+    const text = ATTRIB + (satLayer ? ' ／ © MapTiler' : '');
+    const tw = ctx.measureText(text).width;
+    ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.fillRect(w - tw - s, h - s * 1.6, tw + s, s * 1.6);
+    ctx.fillStyle = '#222'; ctx.fillText(text, w - s / 2, h - s * 0.3);
+    if (!state.premium){
+      ctx.save(); ctx.translate(w / 2, h / 2); ctx.rotate(-Math.PI / 8);
+      ctx.font = `bold ${Math.round(w / 14)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.fillText('どこでもビル 無料版', 0, 0); ctx.restore();
+    }
+  }
+  function download(blob, name){
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  $('shotBtn').onclick = () => {
+    scene.render();
+    const src = scene.canvas, c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height;
+    compose(c.getContext('2d'), c.width, c.height, src);
+    c.toBlob(b => download(b, `dokodemo-building-real-${Date.now()}.png`), 'image/png');
+  };
+  $('recBtn').onclick = async () => {
+    if (!state.premium){ openModal(); return toast('動画の録画はプレミアム機能です'); }
+    if (!window.MediaRecorder) return toast('このブラウザは録画に対応していません（Chromeをお使いください）');
+    const src = scene.canvas, c = document.createElement('canvas');
+    c.width = src.width; c.height = src.height; const ctx = c.getContext('2d');
+    const mime = ['video/webm;codecs=vp9', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+    const rec = new MediaRecorder(c.captureStream(30), { mimeType: mime, videoBitsPerSecond: 10e6 });
+    const chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = () => download(new Blob(chunks, { type: 'video/webm' }), `dokodemo-building-real-${Date.now()}.webm`);
+    $('recBtn').innerHTML = '<span class="rec">● 録画中…</span>'; $('recBtn').disabled = true;
+    rec.start();
+    await orbit(12, () => compose(ctx, c.width, c.height, src));
+    rec.stop();
+    $('recBtn').textContent = BILLING ? '動画を録画 👑' : '動画を録画'; $('recBtn').disabled = false;
+  };
+
+  window._dbg = { state, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature }; // デバッグ用
+  // 最初は東京都庁のあたりから
+  flyTo(139.6917, 35.6895);
+})();
+</script>
+</body>
+</html>
