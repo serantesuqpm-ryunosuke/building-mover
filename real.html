@@ -706,9 +706,47 @@
   // 切り抜き面は、外側のデータの読み込み自体も止めるので、範囲をせまくするほど軽くなる。
   // ※ 切り抜き面は区ごとに1回だけ作り、あとは「動かす・距離を変える」だけにする。
   //   作り直したり、オフにしたりすると、Cesiumが描画中に古い設定を探してエラーになるため。
+  // 影のための切り抜き：上の切り抜き面は、Cesiumが「影を描くとき」には効かないため、
+  // 範囲の外の（見えない）建物の影が地面に残っていた。建物を描くプログラム（シェーダー）の中で
+  // 「円の外の部分は描かない」ようにすると、影を描くときにも同じ処理が通るので、影も円の中だけになる
+  const rangeShader = new C.CustomShader({
+    uniforms: {
+      u_center: { type: C.UniformType.VEC3, value: new C.Cartesian3() },
+      u_up: { type: C.UniformType.VEC3, value: new C.Cartesian3(0, 0, 1) },
+      u_radius: { type: C.UniformType.FLOAT, value: 1e9 },
+    },
+    // ※ Cesiumは、ふつうの（不透明な）建物の影を描くとき、色を決める処理（下の fragmentMain）を省略する。
+    //   そこで、形を決める処理（vertexMain）でも、円の外の頂点を地下深く（30km下）へ沈めて、影を落とさないようにする
+    vertexShaderText: `
+      void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput) {
+        vec3 wc = (czm_model * vec4(vsOutput.positionMC, 1.0)).xyz;
+        vec3 d = wc - u_center;
+        vec3 h = d - dot(d, u_up) * u_up;
+        if (dot(h, h) > u_radius * u_radius) {
+          wc -= u_up * 30000.0;
+          vsOutput.positionMC = (czm_inverseModel * vec4(wc, 1.0)).xyz;
+        }
+      }`,
+    fragmentShaderText: `
+      void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+        vec3 d = fsInput.attributes.positionWC - u_center;
+        vec3 h = d - dot(d, u_up) * u_up;            // 地面にそった水平方向の距離
+        if (dot(h, h) > u_radius * u_radius) discard; // 円の外は描かない（影も）
+      }`,
+  });
+  function updateRangeShader(){
+    const r = rangeKm();
+    if (r === Infinity || !clipCenter){ rangeShader.setUniform('u_radius', 1e9); return; }
+    const c = C.Cartesian3.fromDegrees(clipCenter.lon, clipCenter.lat, 0);
+    rangeShader.setUniform('u_center', c);
+    rangeShader.setUniform('u_up', C.Ellipsoid.WGS84.geodeticSurfaceNormal(c, new C.Cartesian3()));
+    rangeShader.setUniform('u_radius', r * 1000);
+  }
+
   function applyClip(rec){
     const ts = rec.tileset;
     if (!ts) return;
+    if (ts.customShader !== rangeShader) ts.customShader = rangeShader;
     let r = rangeKm(), center = clipCenter;
     if (r === Infinity || !center){
       if (!ts.clippingPlanes) return; // 一度も切り抜いていなければ何もしない
@@ -745,6 +783,7 @@
     const r = rangeKm();
     renderRangeButtons();
     clipCenter = r === Infinity ? null : viewCenter();
+    updateRangeShader();
     state.loaded.forEach(applyClip);
     // 境目の線（地面に沿った白い点線）
     if (rangeLine){ viewer.entities.remove(rangeLine); rangeLine = null; }
