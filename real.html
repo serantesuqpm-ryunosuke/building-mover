@@ -171,6 +171,11 @@
   #placeBar #pbRotL,#placeBar #pbRotR{flex:0 0 48px;font-size:20px}
   #placeBar #pbOk{flex:1.4}
   #panelToggle{display:none}
+  #placedMenu{position:absolute;z-index:7;display:none;background:#fff;border-radius:12px;padding:8px;
+    box-shadow:0 4px 16px rgba(0,0,0,.3);min-width:230px}
+  #placedMenu .pmName{font-size:12px;font-weight:700;margin:0 2px 6px;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #placedMenu .pmRow{display:flex;gap:6px}
+  #placedMenu button{font-size:13px;padding:8px 10px}
   @media (max-width:760px){
     #app{flex-direction:column-reverse}
     #panel{width:100%;height:40%;border-right:none;border-top:1px solid var(--line);transition:height .2s}
@@ -310,6 +315,8 @@
     <div id="modeBanner">配置モード：置きたい場所をクリック（Escで終了）</div>
     <!-- 建物を選んだら出る「ビルを置く」ボタン -->
     <button id="fabPlace" class="fab">📍 ビルを置く</button>
+    <!-- 置いた建物をタップしたときのメニュー -->
+    <div id="placedMenu"></div>
     <!-- 配置中のバー：指（マウス）でなぞって場所を決め、「ここに置く」で確定 -->
     <div id="placeBar">
       <div class="pbHint">👆 指でなぞって、置く場所を決めてください（画面の向きは固定・2本指でズーム）</div>
@@ -1008,7 +1015,7 @@
 
   async function selectFeature(feature, clickPos){
     const ts = feature.tileset, rec = ts._dkbArea;
-    if (!rec) return toast('置いた建物です。削除は左の一覧から');
+    if (!rec){ const item = state.placed.find(p => p.tileset === ts); return item ? showPlacedMenu(item, clickPos) : undefined; }
     const tile = feature.content.tile;
     const gmlId = feature.getProperty('gml_id');
     if (!gmlId) return toast('この建物はIDがないため選べません');
@@ -1351,6 +1358,7 @@
   }, C.ScreenSpaceEventType.MOUSE_MOVE);
 
   handler.setInputAction(async click => {
+    hidePlacedMenu(); // ほかの場所をタップしたら、置いた建物のメニューは閉じる
     if (state.placing){
       // 指（タッチ）のときは、タップしただけでは置かない（動かすだけ）。「ここに置く」で確定
       if (lastPointerType !== 'mouse') return;
@@ -1384,7 +1392,8 @@
     if ($('moveMode').checked) state.sel.gmlIds.forEach(id => hid.add(id));
     const item = { tileset: ts, name: state.sel.name || state.sel.usage || '建物', height: state.sel.height,
       dest: C.Cartesian3.fromRadians(destCart.longitude, destCart.latitude, destH), destH, scaleErr: scaleOf(m), hid: [],
-      gmlIds: state.sel.gmlIds, pieces: state.sel.pieces }; // 自動保存・復元用
+      gmlIds: state.sel.gmlIds, pieces: state.sel.pieces, // 自動保存・復元用
+      sel: { ...state.sel, single: null, grouping: false }, rot }; // 「コピー」でもう一度置くための、元の建物の情報と向き
     state.placed.push(item);
     if ($('hideOverlap').checked){
       // 置いた建物の足あとの真下にある既存の建物を探して隠す
@@ -1414,13 +1423,45 @@
     }
   }
 
+  // ---------- 置いた建物のコピー・削除 ----------
+  function copyPlaced(item){
+    hidePlacedMenu();
+    if (!item?.sel) return toast('この建物は前の版で置いたので、コピーできません（もう一度選んで置き直してください）', 4000);
+    setPlacing(false);
+    state.sel = { ...item.sel };                                   // 元の建物を選び直したのと同じ状態にする
+    $('rot').value = item.rot ?? 0; $('rotVal').textContent = $('rot').value + '°'; // 向きも前と同じに
+    refreshStyles(); renderSel();
+    state.ghostCart = null; setPlacing(true);                      // そのまま配置を始める
+    toast(`「${item.name}」をコピーしました。置く場所を決めてください`, 3500);
+  }
+  function deletePlaced(item){
+    hidePlacedMenu();
+    const i = state.placed.indexOf(item); if (i < 0) return;
+    state.placed.splice(i, 1); scene.primitives.remove(item.tileset); refreshStyles(); renderPlaced(); saveState();
+    toast('削除しました');
+  }
+  // 置いた建物をタップしたときの小さなメニュー（タップした場所の近くに出す）
+  function showPlacedMenu(item, pos){
+    const m = $('placedMenu');
+    m.innerHTML = `<div class="pmName">${esc(item.name)}</div>
+      <div class="pmRow"><button class="primary" id="pmCopy">📋 コピーして置く</button><button id="pmDel">🗑 削除</button><button id="pmClose">✕</button></div>`;
+    const W = scene.canvas.clientWidth, H = scene.canvas.clientHeight;
+    m.style.display = 'block';
+    m.style.left = Math.max(8, Math.min(W - m.offsetWidth - 8, pos.x - m.offsetWidth / 2)) + 'px';
+    m.style.top = Math.max(8, Math.min(H - m.offsetHeight - 8, pos.y - m.offsetHeight - 14)) + 'px';
+    $('pmCopy').onclick = () => copyPlaced(item);
+    $('pmDel').onclick = () => deletePlaced(item);
+    $('pmClose').onclick = hidePlacedMenu;
+  }
+  function hidePlacedMenu(){ $('placedMenu').style.display = 'none'; }
+  viewer.camera.moveStart.addEventListener(hidePlacedMenu); // 地図を動かしたら閉じる
+
   function renderPlaced(){
     $('placedList').innerHTML = state.placed.map((p, i) => `<div class="placed-item"><div><b>${esc(p.name)}</b><br>
       <span class="verify">✔ 実寸チェック：拡大率 ${(1 + p.scaleErr).toFixed(6)} 倍（変形なし）・高さ ${p.height ? fmt(p.height) + ' m' : '—'}${p.hid.length ? `・既存${p.hid.length}棟を非表示` : ''}</span></div>
-      <div class="row"><button class="small" data-go="${i}">見る</button><button class="small" data-del="${i}">削除</button></div></div>`).join('');
-    $('placedList').querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
-      const [p] = state.placed.splice(+b.dataset.del, 1); scene.primitives.remove(p.tileset); refreshStyles(); renderPlaced(); saveState();
-    });
+      <div class="row"><button class="small" data-copy="${i}">📋 コピー</button><button class="small" data-go="${i}">見る</button><button class="small" data-del="${i}">削除</button></div></div>`).join('');
+    $('placedList').querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyPlaced(state.placed[+b.dataset.copy]));
+    $('placedList').querySelectorAll('[data-del]').forEach(b => b.onclick = () => deletePlaced(state.placed[+b.dataset.del]));
     $('placedList').querySelectorAll('[data-go]').forEach(b => b.onclick = () => {
       const c = C.Cartographic.fromCartesian(state.placed[+b.dataset.go].dest);
       flyTo(C.Math.toDegrees(c.longitude), C.Math.toDegrees(c.latitude));
@@ -1503,7 +1544,7 @@
       sessionStorage.setItem(SAVE_KEY, JSON.stringify({
         camera: { pos: C.Cartesian3.pack(cam.position, []), heading: cam.heading, pitch: cam.pitch, roll: cam.roll },
         placed: state.placed.map(p => ({ name: p.name, height: p.height, destH: p.destH, scaleErr: p.scaleErr, hid: p.hid,
-          gmlIds: p.gmlIds, pieces: p.pieces, dest: C.Cartesian3.pack(p.dest, []), matrix: C.Matrix4.pack(p.tileset.modelMatrix, []) })),
+          gmlIds: p.gmlIds, pieces: p.pieces, rot: p.rot, sel: p.sel ? { ...p.sel, anchor: C.Cartesian3.pack(p.sel.anchor, []) } : null, dest: C.Cartesian3.pack(p.dest, []), matrix: C.Matrix4.pack(p.tileset.modelMatrix, []) })),
       }));
     } catch {}
   }
@@ -1526,6 +1567,7 @@
         ts.style = new C.Cesium3DTileStyle({ show: idsExpr(s.gmlIds || [s.gmlId]), color: "color('white')" });
         ts.modelMatrix = C.Matrix4.unpack(s.matrix);
         scene.primitives.add(ts);
+        if (s.sel) s.sel.anchor = C.Cartesian3.unpack(s.sel.anchor);
         state.placed.push({ ...s, gmlIds: s.gmlIds || [s.gmlId], tileset: ts, dest: C.Cartesian3.unpack(s.dest) });
       } catch (e) { console.warn('restore failed', e); }
     }
