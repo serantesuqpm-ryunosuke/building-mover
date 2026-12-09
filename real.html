@@ -618,6 +618,15 @@
   scene.shadowMap.darkness = 0.45;
   scene.shadowMap.maximumDistance = 4000;
 
+  // ---------- いつ開いても「昼の光」にする（標準・高画質とも同じ） ----------
+  // 以前は「ページを開いた時刻」の太陽を使っていたため、夕方や夜に開くと太陽が沈んでいて、
+  // ビルの光沢（太陽の光の反射）が消え、全体も暗くなっていた。今日の日本時間13:00の太陽に固定する
+  {
+    const d = new Date();
+    viewer.clock.currentTime = C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 4, 0, 0)));
+    viewer.clock.shouldAnimate = false;
+  }
+
   // 画面の中心から見た太陽の高さ（度）。夜に影をつけると建物が全部暗くなるので、昼だけ影をつける
   function sunElevation(){
     const t = viewer.clock.currentTime;
@@ -635,12 +644,18 @@
   function applyQuality(){
     const hi = state.quality === 'high';
     state.loaded.forEach(rec => { if (rec.tileset) rec.tileset.maximumScreenSpaceError = SSE(); }); // ①
-    scene.globe.maximumScreenSpaceError = hi ? 1.33 : 2;                     // 地面の航空写真も少し細かく
+    scene.globe.maximumScreenSpaceError = hi ? 1 : 2;                        // 地面の航空写真も細かく
     updateShadows();                                                         // ②
+    // ③ 画面の本当の細かさ（解像度）で描く。標準は軽さのため、高解像度の画面でも半分の細かさで描いて引き伸ばしている
+    const dpr = window.devicePixelRatio || 1;
+    viewer.useBrowserRecommendedResolution = !hi;
+    viewer.resolutionScale = hi ? Math.min(1, 2 / dpr) : 1;                  // 最大でも2倍まで（重くなりすぎないように）
+    // ④ ふちのギザギザを消す（MSAA）。外壁の写真はぼかさない方式
+    if (scene.msaaSupported) scene.msaaSamples = hi ? 4 : 1;
     updateStatus();
     $('qStd').classList.toggle('on', !hi); $('qHigh').classList.toggle('on', hi);
     $('qHelp').textContent = hi
-      ? '高画質：ビルのデザインや光の当たり方は標準と同じまま、遠くのビルまで細かい外壁で表示し、地面に建物の影（昼のみ）を落とします。動きが重いときは「標準」に戻してください。'
+      ? `高画質：ビルのデザインと光の当たり方は標準と同じまま、画面の本来の細かさ（${Math.min(2, dpr)}倍）で描き、ふちのギザギザを消し、遠くのビルまで細かい外壁で表示し、地面に建物の影を落とします。動きが重いときは「標準」に戻してください。`
       : '標準：軽くてスマホでも快適。より本物らしく見たいときは「高画質」へ（パソコン向け）。';
   }
   // ---------- 3Dで表示する範囲（画面の中心から○km） ----------
