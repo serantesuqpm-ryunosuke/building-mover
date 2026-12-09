@@ -64,6 +64,9 @@
   .quality{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--sub)}
   .seg{display:flex;background:var(--chip);border-radius:10px;padding:3px;gap:3px}
   .seg button{border:none;background:transparent;padding:6px 12px;font-size:12px;border-radius:8px}
+  .range-seg button{flex:1;padding:7px 4px;position:relative}
+  .range-seg button .badge{position:absolute;top:-8px;left:50%;transform:translateX(-50%);font-size:9px;
+    background:var(--accent);color:#fff;border-radius:999px;padding:1px 6px;white-space:nowrap;font-weight:700}
   .seg button.on{background:#fff;color:var(--ink);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.12)}
   #fixBtn{position:absolute;right:12px;top:12px;z-index:5;background:rgba(255,255,255,.92);font-size:12px;padding:6px 10px}
   #status{position:absolute;left:12px;top:12px;background:rgba(255,255,255,.92);border-radius:10px;
@@ -104,6 +107,9 @@
       </div>
     </div>
     <p class="help" id="qHelp" style="margin:4px 0 10px"></p>
+    <div class="quality" style="margin-top:4px"><span>3Dで表示する範囲</span></div>
+    <div class="seg range-seg" id="rangeBtns" style="margin-top:6px"></div>
+    <p class="help" id="rangeHelp" style="margin:6px 0 10px"></p>
     <div class="plan" id="planBox"></div>
 
     <section>
@@ -332,8 +338,49 @@
   //   ① 建物をより細かく読み込む（遠くのビルも、近くで見るのと同じ細かい外壁写真に早めに切り替わる）
   //   ② 地面に落ちる建物の影（太陽が出ている時間だけ。光の向きは標準と同じ現在時刻の太陽）
   //      建物は影を「落とす」だけで「受けない」設定なので、ビルの外壁の見え方は標準とまったく同じ
-  const maxAreas = () => 4; // 同時に読み込む区の数（どちらの画質でも同じ。減らすと遠くのビルが消えるため）
   const SSE = () => state.quality === 'high' ? 6 : 12;   // 小さいほど細かい（標準12・高画質6）
+
+  // ---------- メモリの節約 ----------
+  // 3D建物に使ってよいメモリの「予算」。表示が落ちたことがあれば、自動で半分ずつ減らす（1536MB → 768MB → 384MB）
+  const MB = 1024 * 1024;
+  const memBudgetMB = () => Math.max(384, Math.min(1536, Number(store.get('memBudget')) || 1536));
+  // 同時に読み込む区の数も予算に合わせる（画面に映っている区のうち、中心に近い順）
+  const maxAreas = () => memBudgetMB() >= 1000 ? 4 : memBudgetMB() >= 700 ? 3 : 2;
+  // 建物データの読み込み方
+  const tileOptions = () => ({
+    maximumScreenSpaceError: SSE(),
+    skipLevelOfDetail: true,            // 遠景用の粗いデータを飛ばして、細かいデータを直接読む（メモリ節約・小さいビルが早く出る）
+    baseScreenSpaceError: 1024, skipScreenSpaceErrorFactor: 16, skipLevels: 1,
+    immediatelyLoadDesiredLevelOfDetail: false, loadSiblings: false, preferLeaves: true,
+    dynamicScreenSpaceError: true,      // 地平線の近く（遠く）はあまり細かくしない
+    foveatedScreenSpaceError: true,     // 画面の中心から先に細かくする
+    cullRequestsWhileMoving: true,      // 動いている途中は、すぐ見えなくなる部分を読み込まない
+    memoryAdjustedScreenSpaceError: true, // 予算を超えたら、穴をあけるのではなく遠くから粗くする
+  });
+  // 予算の配分：画面の中心の区に55%、残りをほかの区で分ける
+  function assignBudgets(){
+    const recs = [...state.loaded.values()].filter(r => r.tileset);
+    if (!recs.length) return;
+    // 「3Dで表示する範囲」をせまくしたら、そのぶん使うメモリも減らす（せまいほど軽くなる）
+    // （小さくしすぎると範囲の中のビルが欠けるので、欠けない程度に）
+    const rangeMB = { 0.5: 640, 1: 1024, 1.5: 1280 }[rangeKm()] ?? Infinity;
+    const total = Math.min(memBudgetMB(), rangeMB) * MB;
+    let mains = recs.filter(r => r.isMain);
+    if (!mains.length) mains = [recs[0]];
+    const others = recs.filter(r => !mains.includes(r));
+    const mainTotal = others.length ? total * 0.55 : total;
+    recs.forEach(r => {
+      const share = mains.includes(r) ? mainTotal / mains.length : total * 0.45 / others.length;
+      r.tileset.cacheBytes = share;
+      r.tileset.maximumCacheOverflowBytes = share * 0.5;
+    });
+  }
+  scene.globe.tileCacheSize = 60; // 地面の写真のキャッシュも少し控えめに（標準は100）
+  // 予算を超えている区は、見えていない部分のデータを5秒ごとに捨ててメモリを空ける
+  setInterval(() => state.loaded.forEach(rec => {
+    const t = rec.tileset;
+    if (t && t.totalMemoryUsageInBytes > t.cacheBytes) t.trimLoadedTiles();
+  }), 5000);
   state.quality = store.get('quality') === 'high' ? 'high' : 'standard';
   scene.shadowMap.softShadows = true;
   scene.shadowMap.size = 2048;
@@ -365,6 +412,102 @@
       ? '高画質：ビルのデザインや光の当たり方は標準と同じまま、遠くのビルまで細かい外壁で表示し、地面に建物の影（昼のみ）を落とします。動きが重いときは「標準」に戻してください。'
       : '標準：軽くてスマホでも快適。より本物らしく見たいときは「高画質」へ（パソコン向け）。';
   }
+  // ---------- 3Dで表示する範囲（画面の中心から○km） ----------
+  const RANGES = [Infinity, 1.5, 1, 0.5]; // ボタン（km）。左ほど広く重い、右ほどせまく軽い
+  const rangeLabel = r => r === Infinity ? '制限なし' : r < 1 ? `${r * 1000}m` : `${r}km`;
+
+  // このデバイスの性能から、おすすめの範囲を決める
+  function detectDevice(){
+    const mem = navigator.deviceMemory || 8;          // 本体メモリの目安（GB。Chrome/Edgeのみ、最大8）
+    const cores = navigator.hardwareConcurrency || 4; // CPUの数
+    const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+      || (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900);
+    let gpu = '';
+    try {
+      const gl = scene.canvas.getContext('webgl2') || scene.canvas.getContext('webgl');
+      const ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+      gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    } catch {}
+    // 専用のグラフィックボード（メモリを別に持っていて強い）かどうか
+    const dedicated = /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s*RX|Radeon\s*Pro|Arc\s*A\d/i.test(gpu);
+    if (mobile) return { km: 0.5, reason: 'スマホ・タブレット' };
+    if (mem <= 4 || cores <= 4) return { km: 1, reason: 'メモリやCPUが少なめのパソコン' };
+    if (dedicated && mem >= 8) return { km: Infinity, reason: 'グラフィックボード付きの高性能なパソコン' };
+    return { km: 1.5, reason: '一般的なパソコン（CPU内蔵のグラフィック）' };
+  }
+  const device = detectDevice();
+  const parseKm = v => v === 'inf' ? Infinity : RANGES.includes(Number(v)) ? Number(v) : null;
+  state.rangeKm = parseKm(store.get('range3dKm')) ?? device.km; // 自分で選んだことがなければ、おすすめを使う
+  const rangeKm = () => state.rangeKm;
+  let clipCenter = null;   // いま3Dにしている円の中心
+  let rangeLine = null;    // 地面に描く境目の線
+
+  // 円の形（中心から半径 rKm、64角形）
+  function circlePositions(lon, lat, rKm){
+    const enu = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromDegrees(lon, lat, 0));
+    const pts = [];
+    for (let i = 0; i < 64; i++){
+      const a = i / 64 * Math.PI * 2;
+      const p = C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(Math.cos(a) * rKm * 1000, Math.sin(a) * rKm * 1000, 0), new C.Cartesian3());
+      const c = C.Cartographic.fromCartesian(p);
+      pts.push(C.Cartesian3.fromRadians(c.longitude, c.latitude, 0));
+    }
+    return pts;
+  }
+  // 建物データに「円の中だけ見せる」切り抜きをつける（円の外の部分は読み込みもしない）
+  // 32枚の「切り抜き面」で円に近い形を作り、その外側の建物を消す。
+  // 切り抜き面は、外側のデータの読み込み自体も止めるので、範囲をせまくするほど軽くなる。
+  // ※ 切り抜き面は区ごとに1回だけ作り、あとは「動かす・距離を変える」だけにする。
+  //   作り直したり、オフにしたりすると、Cesiumが描画中に古い設定を探してエラーになるため。
+  function applyClip(rec){
+    const ts = rec.tileset;
+    if (!ts) return;
+    let r = rangeKm(), center = clipCenter;
+    if (r === Infinity || !center){
+      if (!ts.clippingPlanes) return; // 一度も切り抜いていなければ何もしない
+      r = 10000;                      // 「制限なし」：面を1万km先に置いて、何も切り抜かない状態に
+      center = center || viewCenter();
+    }
+    if (!ts.clippingPlanes){
+      const planes = [];
+      for (let k = 0; k < 32; k++){
+        const a = k / 32 * Math.PI * 2; // 外向きの向き a に対して「中心から r より外」を消す面
+        planes.push(new C.ClippingPlane(new C.Cartesian3(-Math.cos(a), -Math.sin(a), 0), 1e7));
+      }
+      ts.clippingPlanes = new C.ClippingPlaneCollection({
+        planes, edgeWidth: 0, unionClippingRegions: true, // true＝どれか1枚でも外側なら消す（＝円の中だけ残る）
+      });
+    }
+    const enu = C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromDegrees(center.lon, center.lat, 0));
+    const toLocal = C.Matrix4.inverse(ts.clippingPlanesOriginMatrix, new C.Matrix4());
+    ts.clippingPlanes.modelMatrix = C.Matrix4.multiply(toLocal, enu, new C.Matrix4());
+    for (let k = 0; k < ts.clippingPlanes.length; k++) ts.clippingPlanes.get(k).distance = r * 1000;
+  }
+  function renderRangeButtons(){
+    $('rangeBtns').innerHTML = RANGES.map(r => `<button data-km="${r === Infinity ? 'inf' : r}" class="${r === rangeKm() ? 'on' : ''}">`
+      + `${rangeLabel(r)}${r === device.km ? '<span class="badge">おすすめ</span>' : ''}</button>`).join('');
+    $('rangeBtns').querySelectorAll('button').forEach(b => b.onclick = () => {
+      state.rangeKm = parseKm(b.dataset.km); store.set('range3dKm', b.dataset.km);
+      updateRange(); updateAreas();
+      toast(`3Dで表示する範囲：${rangeLabel(rangeKm())}`);
+    });
+    $('rangeHelp').textContent = `画面の中心から、この距離の中の建物だけを立体で表示します（外は航空写真）。せまいほど軽く、落ちにくくなります。`
+      + `このデバイス（${device.reason}）のおすすめは「${rangeLabel(device.km)}」です。`;
+  }
+  function updateRange(){
+    const r = rangeKm();
+    renderRangeButtons();
+    clipCenter = r === Infinity ? null : viewCenter();
+    state.loaded.forEach(applyClip);
+    // 境目の線（地面に沿った白い点線）
+    if (rangeLine){ viewer.entities.remove(rangeLine); rangeLine = null; }
+    if (clipCenter){
+      const pts = circlePositions(clipCenter.lon, clipCenter.lat, r);
+      rangeLine = viewer.entities.add({ polyline: { positions: [...pts, pts[0]], clampToGround: true, width: 3,
+        material: new C.PolylineDashMaterialProperty({ color: C.Color.WHITE.withAlpha(0.85), dashLength: 18 }) } });
+    }
+  }
+
   function setQuality(q){
     if (state.quality === q) return;
     state.quality = q; store.set('quality', q); applyQuality(); updateAreas();
@@ -445,15 +588,17 @@
     const rec = { area, tileset: null, offset: 0 };
     state.loaded.set(area.c, rec);
     try {
-      const ts = await C.Cesium3DTileset.fromUrl(area.u, { maximumScreenSpaceError: SSE() });
+      const ts = await C.Cesium3DTileset.fromUrl(area.u, tileOptions());
       if (state.loaded.get(area.c) !== rec){ ts.destroy(); return; }
       rec.tileset = ts; ts._dkbArea = rec;
+      assignBudgets();
       // PLATEAUの高さは「楕円体高」＝標高＋ジオイド高。地形は標高なので、ジオイド高のぶん下げてそろえる
       rec.offset = area.g ?? 36.5;
       const center = C.Cartesian3.fromDegrees((area.b[0] + area.b[2]) / 2, (area.b[1] + area.b[3]) / 2, 0);
       const n = C.Ellipsoid.WGS84.geodeticSurfaceNormal(center, new C.Cartesian3());
       ts.modelMatrix = C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(n, -rec.offset, n));
       ts.shadows = C.ShadowMode.CAST_ONLY; // 影は地面に落とすだけ。建物の外壁は暗くしない
+      applyClip(rec);                      // 「3Dで表示する範囲」の切り抜き
       scene.primitives.add(ts);
       // 自動復旧：建物データの読み込みに失敗したら、少し待ってこの区を読み込み直す（最大2回）
       ts.tileFailed.addEventListener(e => {
@@ -482,16 +627,28 @@
   function updateAreas(){
     const camH = viewer.camera.positionCartographic.height;
     const { lon, lat } = viewCenter();
+    // 画面に映っている範囲（取れないときは中心のまわり約2km）
+    const vr = viewer.camera.computeViewRectangle();
+    const view = vr ? [C.Math.toDegrees(vr.west), C.Math.toDegrees(vr.south), C.Math.toDegrees(vr.east), C.Math.toDegrees(vr.north)]
+                    : [lon - 0.02, lat - 0.02, lon + 0.02, lat + 0.02];
+    const dist = a => { // 画面の中心から区の範囲までの近さ
+      const dx = Math.max(a.b[0] - lon, 0, lon - a.b[2]), dy = Math.max(a.b[1] - lat, 0, lat - a.b[3]);
+      return Math.hypot(dx * Math.cos(lat * Math.PI / 180), dy);
+    };
     const hits = camH > 20000 ? [] : state.areas
-      .filter(a => lon >= a.b[0] - 0.02 && lon <= a.b[2] + 0.02 && lat >= a.b[1] - 0.02 && lat <= a.b[3] + 0.02)
-      .map(a => ({ a, inside: lon >= a.b[0] && lon <= a.b[2] && lat >= a.b[1] && lat <= a.b[3] ? 0 : 1,
-        size: (a.b[2]-a.b[0])*(a.b[3]-a.b[1]) }))
-      .sort((x, y) => x.inside - y.inside || x.size - y.size) // 中心が入っている区を優先
+      .filter(a => !(a.b[2] < view[0] || a.b[0] > view[2] || a.b[3] < view[1] || a.b[1] > view[3])) // 画面に映っている区だけ
+      .map(a => ({ a, d: dist(a), size: (a.b[2]-a.b[0])*(a.b[3]-a.b[1]) }))
+      .filter(x => x.d < Math.min(0.05, rangeKm() / 111))       // 中心から遠すぎる区（約5km以上、または3Dの範囲の外）は読まない
+      .sort((x, y) => x.d - y.d || x.size - y.size)              // 中心が入っている区 → 近い区の順
       .slice(0, maxAreas()).map(x => x.a);
     const want = new Set(hits.map(a => a.c));
     if (state.sel) want.add(state.sel.areaCode); // 選択中の建物の区は残す
     [...state.loaded.keys()].forEach(code => { if (!want.has(code)) unloadArea(code); });
     hits.forEach(a => { if (!state.loaded.has(a.c)) loadArea(a); });
+    state.loaded.forEach(rec => { rec.isMain = dist(rec.area) === 0; }); // 画面の中心が入っている区
+    assignBudgets();
+    if (rangeKm() !== Infinity) updateRange();                  // 3Dの範囲の円を、新しい画面の中心に動かす
+    state.loaded.forEach(rec => rec.tileset?.trimLoadedTiles()); // 見えなくなった部分のメモリを早めに解放
     updateStatus(camH);
   }
   // 画面の中心の地名を調べる（同じ場所は1回だけ・1秒に1回まで）
@@ -992,7 +1149,16 @@
   // グラフィック機能（WebGL）が落ちたら、置いた建物と視点を保存してページを立て直す
   scene.canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault(); console.warn('webgl context lost');
-    // 高画質で落ちた場合は、パソコンの性能が足りないので標準画質に戻してから立て直す
+    // メモリが足りなかったので、次からはメモリの予算を半分にする（最小384MB）
+    const before = memBudgetMB();
+    if (before > 384){ store.set('memBudget', String(Math.max(384, Math.round(before / 2)))); store.set('memReduced', '1'); }
+    // 「3Dで表示する範囲」も1段階せまくする（例：1.5km → 1km）。500mより下にはしない
+    const i = RANGES.indexOf(rangeKm());
+    if (i >= 0 && i < RANGES.length - 1){
+      const next = RANGES[i + 1];
+      store.set('range3dKm', next === Infinity ? 'inf' : String(next)); store.set('rangeReduced', rangeLabel(next));
+    }
+    // 高画質で落ちた場合は、標準画質にも戻してから立て直す
     if (state.quality === 'high'){ store.set('quality', 'standard'); store.set('qualityDowngraded', '1'); }
     saveAndReload(state.quality === 'high' ? '高画質の表示が重すぎたので、標準画質に切り替えて立て直します…' : '画面の描画が止まったので、自動で立て直します…');
   });
@@ -1004,6 +1170,12 @@
   $('qStd').onclick = () => setQuality('standard');
   $('qHigh').onclick = () => setQuality('high');
   applyQuality();
+  updateRange();
+  if (store.get('memReduced') === '1' || store.get('rangeReduced')){
+    const rr = store.get('rangeReduced');
+    store.set('memReduced', ''); store.set('rangeReduced', '');
+    setTimeout(() => toast(`表示が重すぎたため、${rr ? `3Dの範囲を「${rr}」に、` : ''}使うメモリを${memBudgetMB()}MBまでに減らしました`, 6000), 3000);
+  }
   if (store.get('qualityDowngraded') === '1'){
     store.set('qualityDowngraded', '');
     setTimeout(() => toast('高画質の表示が重すぎたため、標準画質に戻しました', 5000), 1500);
