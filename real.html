@@ -1274,11 +1274,13 @@
   const screenCenter = () => new C.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2);
 
   // 配置中は、指（マウス）のなぞりで建物を動かすため、カメラの移動・回転・傾きを止める（2本指ズームだけ使える）
-  const ctrlSave = {};
+  // ※ 以前は「固定する前の設定」を保存して戻していたが、続けて置くときに固定が2回かかると
+  //   「固定中の設定」で上書きされ、置いたあとカメラが動かなくなっていた。今はオン／オフをはっきり切り替える
+  let cameraLocked = false;
   function lockCamera(lock){
-    ['enableTranslate', 'enableRotate', 'enableTilt', 'enableLook'].forEach(k => {
-      if (lock){ ctrlSave[k] = ctrl[k]; ctrl[k] = false; } else if (k in ctrlSave) ctrl[k] = ctrlSave[k];
-    });
+    if (lock === cameraLocked) return;
+    cameraLocked = lock;
+    ['enableTranslate', 'enableRotate', 'enableTilt', 'enableLook'].forEach(k => { ctrl[k] = !lock; });
   }
 
   async function setPlacing(on){
