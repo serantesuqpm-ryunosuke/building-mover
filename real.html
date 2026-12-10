@@ -684,7 +684,16 @@
   function updateShadows(){ lastDim = Math.round(nightFactor() * 20) / 20;
     const bright = lastDim >= 1 ? 1 : 0.3 + 0.7 * lastDim;   // 夜でも約半分の明るさで写真が見える
     for (let i = 0; i < viewer.imageryLayers.length; i++) viewer.imageryLayers.get(i).brightness = bright;
-    viewer.shadows = state.quality === 'high' && sunElevation() > 3; }
+    // 空：青い大気は昼の色のままなので、夜は消して星空を見せる。夕方は少しずつ暗くする
+    const night = lastDim <= 0.35;
+    scene.skyAtmosphere.show = !night;
+    scene.globe.showGroundAtmosphere = !night;               // 地平線の白いもやも夜は消す
+    scene.skyAtmosphere.brightnessShift = night ? 0 : (lastDim - 1) * 0.8;
+    // 影：高画質は全部の建物。標準でも「置いた建物」だけは、置いた場所の太陽で地面に影を落とす
+    const hi = state.quality === 'high';
+    state.loaded.forEach(r => { if (r.tileset) r.tileset.shadows = hi ? C.ShadowMode.CAST_ONLY : C.ShadowMode.DISABLED; });
+    const copies = state.placed.length > 0 || !!state.ghost;
+    viewer.shadows = (hi || (copies && !window.__dkbIOS)) && sunElevation() > 3; }
   setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } updateShadows(); }, 60000);
   function setTimeMode(m){
     state.timeMode = m; store.set('timeMode', m);
@@ -934,7 +943,7 @@
       const center = C.Cartesian3.fromDegrees((area.b[0] + area.b[2]) / 2, (area.b[1] + area.b[3]) / 2, 0);
       const n = C.Ellipsoid.WGS84.geodeticSurfaceNormal(center, new C.Cartesian3());
       ts.modelMatrix = C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(n, -rec.offset, n));
-      ts.shadows = C.ShadowMode.CAST_ONLY; // 影は地面に落とすだけ。建物の外壁は暗くしない
+      ts.shadows = state.quality === 'high' ? C.ShadowMode.CAST_ONLY : C.ShadowMode.DISABLED; // 影は地面に落とすだけ。建物の外壁は暗くしない
       applyClip(rec);                      // 「3Dで表示する範囲」の切り抜き
       scene.primitives.add(ts);
       // 自動復旧：建物データの読み込みに失敗したら、少し待ってこの区を読み込み直す（最大2回）
@@ -1567,6 +1576,7 @@
   viewer.camera.moveStart.addEventListener(hidePlacedMenu); // 地図を動かしたら閉じる
 
   function renderPlaced(){
+    updateShadows();
     $('placedList').innerHTML = state.placed.map((p, i) => `<div class="placed-item"><div><b>${esc(p.name)}</b><br>
       <span class="verify">✔ 実寸チェック：拡大率 ${(1 + p.scaleErr).toFixed(6)} 倍（変形なし）・高さ ${p.height ? fmt(p.height) + ' m' : '—'}${p.hid.length ? `・既存${p.hid.length}棟を非表示` : ''}</span></div>
       <div class="row"><button class="small" data-copy="${i}">📋 コピー</button><button class="small" data-go="${i}">見る</button><button class="small" data-del="${i}">削除</button></div></div>`).join('');
