@@ -1067,6 +1067,10 @@
     return rect;
   }
 
+  // 簡易モデル（白い箱・LOD1）かどうか。詳しいモデルは建物ごとに「LOD2.x」などと記録され、簡易モデルは空欄
+  const isSimple = (f, area) => area.l === 1 || (f.hasProperty('uro:lodType') && !f.getProperty('uro:lodType'));
+  const SIMPLE_NOTE = '白いビルは「簡易モデル」です。屋上の形や外壁の写真がなく、高さも測量の代表値なので、実物と違うことがあります。';
+
   async function selectFeature(feature, clickPos){
     const ts = feature.tileset, rec = ts._dkbArea;
     if (!rec){ const item = state.placed.find(p => p.tileset === ts); return item ? showPlacedMenu(item, clickPos) : undefined; }
@@ -1096,7 +1100,7 @@
     else { base = tileMin; if (isFinite(sv.top) && mH > 0) base = Math.max(tileMin, sv.top - mH); baseSrc = 'tile'; }
     const modelH = isFinite(sv.top) ? sv.top - base : null; // 3Dモデルを実際に測った高さ
     state.sel = {
-      gmlId, gmlIds: [gmlId], areaCode: rec.area.c, areaName: rec.area.n, lod: rec.area.l,
+      gmlId, gmlIds: [gmlId], simple: isSimple(feature, rec.area), areaCode: rec.area.c, areaName: rec.area.n, lod: rec.area.l,
       name: prop(feature, 'gml:name', '名称') || '',
       usage: prop(feature, 'bldg:usage', '用途') || '',
       address: prop(feature, 'bldg:address', '住所') || '',
@@ -1115,6 +1119,7 @@
       footStep: sv.step,
     };
     refreshStyles(); renderSel(); updateStatus();
+    if (state.sel.simple) toast('⚠ ' + SIMPLE_NOTE, 5000);
     if (state.placing) { setPlacing(false); }
   }
 
@@ -1150,7 +1155,7 @@
           if (!(f instanceof C.Cesium3DTileFeature) || !f.tileset._dkbArea || !hit.position) continue; // 建物がない＝すき間
           const id = f.getProperty('gml_id'); if (!id) continue;
           const area = f.tileset._dkbArea;
-          if (!ids.has(id)) ids.set(id, { name: f.getProperty('gml:name'), h: Number(f.getProperty('bldg:measuredHeight')) || 0 });
+          if (!ids.has(id)) ids.set(id, { name: f.getProperty('gml:name'), h: Number(f.getProperty('bldg:measuredHeight')) || 0, simple: isSimple(f, area.area) });
           tilesets.add(f.tileset);
           top = Math.max(top, C.Cartographic.fromCartesian(hit.position).height + area.offset);
           cells.push([x, y, area.offset]);
@@ -1184,7 +1189,7 @@
     const parts = [...ids.values()].sort((a, b) => b.h - a.h);
     s.single = s.single || { ...s, single: null };               // 「1棟だけに戻す」用
     Object.assign(s, {
-      gmlIds: [...ids.keys()], grouped: true,
+      gmlIds: [...ids.keys()], grouped: true, simple: parts.some(p => p.simple),
       name: (parts.find(p => p.name)?.name || s.name || '建物') ,
       height: isFinite(top) ? top - base : s.height, modelH: isFinite(top) ? top - base : s.modelH,
       attrH: parts[0].h || null, storeys: null, area: null,
@@ -1238,6 +1243,7 @@
         ${s.address ? `<span>住所</span><span>${esc(s.address)}</span>` : ''}
         <span>データ</span><span>${esc(s.areaName)}（LOD${s.lod}）</span>
       </div>
+      ${s.simple ? `<p class="help" style="margin:6px 0;background:#fff4d6;color:#7a5300;border-radius:8px;padding:6px 8px">⚠ ${s.grouped ? 'まとめた建物の中に、簡易モデルが含まれています。' : ''}${SIMPLE_NOTE}</p>` : ''}
       <span class="lock">🔒 形・高さ・テクスチャはPLATEAUのまま固定</span>
       ${s.grouped ? '<p class="help" style="margin:6px 0 0">黄色の建物をタップすると外せます。ほかの建物をタップすると加えられます。</p>' : ''}
       <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
