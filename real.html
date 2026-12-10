@@ -242,6 +242,15 @@
       </div>
     </div>
     <p class="help" id="qHelp" style="margin:4px 0 10px"></p>
+    <div class="quality">
+      <span>時間</span>
+      <div class="seg">
+        <button id="tNoon">☀ 昼</button>
+        <button id="tNight">🌙 夜</button>
+        <button id="tReal">🕒 現実の時間</button>
+      </div>
+    </div>
+    <p class="help" id="tHelp" style="margin:4px 0 10px"></p>
     <div class="quality" style="margin-top:4px"><span>3Dで表示する範囲</span></div>
     <div class="seg range-seg" id="rangeBtns" style="margin-top:6px"></div>
     <p class="help" id="rangeHelp" style="margin:6px 0 10px"></p>
@@ -618,13 +627,49 @@
   scene.shadowMap.darkness = 0.45;
   scene.shadowMap.maximumDistance = 4000;
 
-  // ---------- いつ開いても「昼の光」にする（標準・高画質とも同じ） ----------
-  // 以前は「ページを開いた時刻」の太陽を使っていたため、夕方や夜に開くと太陽が沈んでいて、
-  // ビルの光沢（太陽の光の反射）が消え、全体も暗くなっていた。今日の日本時間13:00の太陽に固定する
-  {
+  // ---------- 時間：「昼」（いつでも明るく光沢が出る）／「現実の時間」（今の太陽の位置） ----------
+  state.timeMode = ['real', 'night'].includes(store.get('timeMode')) ? store.get('timeMode') : 'noon';
+  function applyTime(){
+    const real = state.timeMode === 'real';
     const d = new Date();
-    viewer.clock.currentTime = C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 4, 0, 0)));
-    viewer.clock.shouldAnimate = false;
+    viewer.clock.currentTime = real ? C.JulianDate.fromDate(d)
+      // 昼＝日本時間13:00、夜＝日本時間21:00に固定
+      : C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), state.timeMode === 'night' ? 12 : 4, 0, 0)));
+    viewer.clock.shouldAnimate = real;         // 現実の時間は、時計が進むのに合わせて太陽も動く
+    scene.globe.enableLighting = state.timeMode !== 'noon'; // 昼以外は、地面も朝・夕・夜の明るさになる
+    // Cesiumは初期設定だと「宇宙から見たときだけ」地面の明暗をつけるので、近くで見ても効くようにする
+    scene.globe.lightingFadeOutDistance = 0; scene.globe.lightingFadeInDistance = 1;
+    scene.globe.nightFadeOutDistance = 0; scene.globe.nightFadeInDistance = 1;
+  }
+  // 夜モードや、現実の時間で日が沈んだときは、建物も暗くする（1＝昼の明るさ、0.3＝夜）
+  function nightFactor(){
+    if (state.timeMode === 'noon') return 1;
+    if (state.timeMode === 'night') return 0.3;
+    const e = sunElevation();                  // 太陽の高さ（度）。8度以上は昼、-6度以下は夜
+    return 0.3 + 0.7 * Math.max(0, Math.min(1, (e + 6) / 14));
+  }
+  let lastDim = 1;
+  scene.preRender.addEventListener(() => {
+    const k = lastDim;
+    state.loaded.forEach(r => dimTileset(r.tileset, k));
+    state.placed.forEach(p => dimTileset(p.tileset, k));
+    dimTileset(state.ghost?.tileset, k);
+  });
+  function dimTileset(ts, k){
+    if (!ts || ts.isDestroyed() || ts._dkbDim === k || (ts._dkbDim === undefined && k === 1)) return;
+    ts._dkbDim = k;
+    ts.imageBasedLighting.imageBasedLightingFactor = new C.Cartesian2(k, k);
+    ts.lightColor = k === 1 ? undefined : new C.Cartesian3(2 * k * k, 2 * k * k, 2.2 * k * k);
+  }
+  applyTime();
+  function renderTime(){
+    const real = state.timeMode === 'real';
+    $('tNoon').classList.toggle('on', state.timeMode === 'noon'); $('tNight').classList.toggle('on', state.timeMode === 'night'); $('tReal').classList.toggle('on', real);
+    const now = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    $('tHelp').textContent = real
+      ? `現実の時間（今 ${now}）の太陽で光と影を表示します。日が沈むと暗くなり、ビルの光沢も消えます。`
+      : state.timeMode === 'night' ? '夜：いつでも夜9時の暗い街になります（ビルの光沢は消え、窓の明かりは点きません）。'
+      : '昼：いつ開いても昼1時の光で、明るく光沢が出ます。';
   }
 
   // 画面の中心から見た太陽の高さ（度）。夜に影をつけると建物が全部暗くなるので、昼だけ影をつける
@@ -638,8 +683,12 @@
     const dir = C.Cartesian3.normalize(C.Cartesian3.subtract(sun, p, new C.Cartesian3()), new C.Cartesian3());
     return 90 - C.Math.toDegrees(C.Cartesian3.angleBetween(up, dir));
   }
-  function updateShadows(){ viewer.shadows = state.quality === 'high' && sunElevation() > 3; }
-  setInterval(updateShadows, 60000);
+  function updateShadows(){ lastDim = Math.round(nightFactor() * 20) / 20; viewer.shadows = state.quality === 'high' && sunElevation() > 3; }
+  setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } updateShadows(); }, 60000);
+  function setTimeMode(m){
+    state.timeMode = m; store.set('timeMode', m);
+    applyTime(); renderTime(); updateShadows();
+  }
 
   function applyQuality(){
     const hi = state.quality === 'high';
@@ -1695,6 +1744,10 @@
   $('stayPortrait').onclick = () => document.body.classList.add('portraitOk');
 
   // 画質ボタン
+  $('tNoon').onclick = () => setTimeMode('noon');
+  $('tNight').onclick = () => setTimeMode('night');
+  $('tReal').onclick = () => setTimeMode('real');
+  renderTime();
   $('qStd').onclick = () => setQuality('standard');
   $('qHigh').onclick = () => setQuality('high');
   applyQuality();
