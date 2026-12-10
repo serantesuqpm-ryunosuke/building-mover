@@ -774,17 +774,23 @@
   // ===== 夜の窓の明かり（写真もAIも使わず、壁に窓の大きさの明かりを並べる） =====
   // 有名な建物：[経度, 緯度, 一番上の高さ(m), 種類の番号は並び順 1〜6]
   const LANDMARKS = [
-    [139.74059, 35.66079, 349], // 麻布台ヒルズ森JPタワー
-    [139.74033, 35.66213, 256], // 麻布台ヒルズ レジデンス
+    [139.740682, 35.660865, 341, 61.5], // 麻布台ヒルズ森JPタワー
+    [139.740312, 35.662167, 259, 53], // 麻布台ヒルズ レジデンス
     [139.74540, 35.65861, 344], // 東京タワー
     [139.81070, 35.71006, 637], // 東京スカイツリー
     [139.76600, 35.68124, 48],  // 東京駅丸の内駅舎
-    [139.63148, 35.45468, 300], // 横浜ランドマークタワー
+    [139.631473, 35.45459, 302, 33.3], // 横浜ランドマークタワー
   ];
   const lmWorld = LANDMARKS.map(([lon, lat, h]) => C.Cartesian3.fromDegrees(lon, lat, h));
+  const lmAxis = LANDMARKS.map(([lon, lat, h, deg]) => {
+    const a = C.Math.toRadians(deg || 0);
+    return C.Matrix4.multiplyByPointAsVector(C.Transforms.eastNorthUpToFixedFrame(C.Cartesian3.fromDegrees(lon, lat)),
+      new C.Cartesian3(Math.cos(a), Math.sin(a), 0), new C.Cartesian3());
+  });
   function lmUniforms(){
     const u = {};
     for (let i = 1; i <= 6; i++) u['u_c' + i] = { type: C.UniformType.VEC3, value: new C.Cartesian3(1e9, 1e9, 1e9) };
+    for (const i of [1, 2, 6]) u['u_x' + i] = { type: C.UniformType.VEC3, value: new C.Cartesian3(1, 0, 0) };
     return u;
   }
   // コピーした建物が、どの有名な建物かを調べる（元の場所との距離で判断。違えば -1）
@@ -803,12 +809,17 @@
     for (let i = 0; i < 6; i++){
       const e = toEye(lmWorld[i]);
       rangeShader.setUniform('u_c' + (i + 1), e); copyShader.setUniform('u_c' + (i + 1), new C.Cartesian3(1e9, 1e9, 1e9));
+      if (i === 0 || i === 1 || i === 5) rangeShader.setUniform('u_x' + (i + 1), lmAxis[i]);
     }
     copyShaders.forEach((sh, item) => {
       if (!state.placed.includes(item)) return void copyShaders.delete(item);
-      const k = landmarkOf(item), c = C.Cartographic.fromCartesian(item.dest);
-      const top = C.Cartesian3.fromRadians(c.longitude, c.latitude, item.destH + (item.height || 60));
-      sh.setUniform('u_c' + (k + 1), toEye(top));
+      // コピーは、元の中心と向きに、置いたときの移動と回転をそのままかける
+      const k = landmarkOf(item); if (k < 0 || !item.tileset) return;
+      const [lon, lat, h] = LANDMARKS[k];
+      const g = state.areas.find(x => x.c === item.sel?.areaCode)?.g ?? 36.5; // 元データの高さに戻す
+      const M = item.tileset.modelMatrix;
+      sh.setUniform('u_c' + (k + 1), toEye(C.Matrix4.multiplyByPoint(M, C.Cartesian3.fromDegrees(lon, lat, h + g), new C.Cartesian3())));
+      if (k === 0 || k === 1 || k === 5) sh.setUniform('u_x' + (k + 1), C.Matrix4.multiplyByPointAsVector(M, lmAxis[k], new C.Cartesian3()));
     });
   });
 
@@ -829,7 +840,7 @@
     }
     // ===== 有名な建物のライトアップ =====
     float dkbBand(float x, float a, float b, float soft){ return smoothstep(a - soft, a + soft, x) * (1.0 - smoothstep(b - soft, b + soft, x)); }
-    bool dkbLandmark(FragmentInput fsInput, inout czm_modelMaterial material, vec3 cEC, int kind){
+    bool dkbLandmark(FragmentInput fsInput, inout czm_modelMaterial material, vec3 cEC, int kind, vec3 ax){
       vec3 rel = (czm_inverseView * vec4(fsInput.attributes.positionEC - cEC, 0.0)).xyz; // 建物の中心の一番上からの位置
       float h = dot(rel, u_up);                         // 一番上を0として下がマイナス
       vec3 hor = rel - h * u_up;
@@ -838,8 +849,12 @@
       vec3 nW = normalize((czm_inverseView * vec4(gn, 0.0)).xyz);
       bool wall = abs(dot(nW, u_up)) < 0.35;
       vec3 t = normalize(cross(u_up, nW) + vec3(1e-5));
-      float a = dot(hor, t);                            // 壁の中央（建物の中心の正面）からの横の距離
-      float fw = fwidth(a) + 0.2;
+      float a = dot(hor, t);
+      if (kind == 1 || kind == 2 || kind == 6){         // 建物の4つの面それぞれの、真ん中からの横の距離
+        float lx = dot(hor, ax), ly = dot(hor, cross(u_up, ax));
+        a = abs(lx) > abs(ly) ? ly : lx;
+      }
+      float fw = min(fwidth(a), 1.2) + 0.2;
       vec3 e = vec3(0.0);
       if (kind == 1 || kind == 2){                      // 麻布台ヒルズ（1＝森JPタワー、2＝レジデンス）
         if (dist > (kind == 1 ? 62.0 : 45.0) || h < -340.0 || h > 12.0) return false;
@@ -928,12 +943,12 @@
     }
     void dkbWindows(FragmentInput fsInput, inout czm_modelMaterial material){
       if (u_night < 0.5) return;
-      if (dkbLandmark(fsInput, material, u_c1, 1)) return;
-      if (dkbLandmark(fsInput, material, u_c2, 2)) return;
-      if (dkbLandmark(fsInput, material, u_c3, 3)) return;
-      if (dkbLandmark(fsInput, material, u_c4, 4)) return;
-      if (dkbLandmark(fsInput, material, u_c5, 5)) return;
-      if (dkbLandmark(fsInput, material, u_c6, 6)) return;
+      if (dkbLandmark(fsInput, material, u_c1, 1, u_x1)) return;
+      if (dkbLandmark(fsInput, material, u_c2, 2, u_x2)) return;
+      if (dkbLandmark(fsInput, material, u_c3, 3, vec3(1.0, 0.0, 0.0))) return;
+      if (dkbLandmark(fsInput, material, u_c4, 4, vec3(1.0, 0.0, 0.0))) return;
+      if (dkbLandmark(fsInput, material, u_c5, 5, vec3(1.0, 0.0, 0.0))) return;
+      if (dkbLandmark(fsInput, material, u_c6, 6, u_x6)) return;
       vec3 p = fsInput.attributes.positionMC;
       vec3 up = normalize((czm_inverseModel * vec4(u_up, 0.0)).xyz);
       vec3 n = normalize((czm_inverseModel * vec4((czm_inverseView * vec4(fsInput.attributes.normalEC, 0.0)).xyz, 0.0)).xyz);
@@ -1889,6 +1904,7 @@
   // 建物ごとの屋上の位置はCesiumから直接は分からないので、建物データ（タイル）の形を読み取って、一番高い場所を探す
   const lampCache = new Map();   // gml_id -> { pts:[元データの位置], ge:細かさ }
   const lampDone = new Set(), lampQueue = [];
+  const tileIds = new Map();      // タイル → 入っている建物のID（画面に出ている建物だけに灯りをつけるため）
   let lampVersion = 0, lampBusy = false, dracoModule = null;
   const lamps = scene.primitives.add(new C.PointPrimitiveCollection());
   const getDraco = () => dracoModule || (dracoModule = new Promise(res => DracoDecoderModule({ onModuleLoaded: m => res({ m }) })));
@@ -1952,7 +1968,11 @@
         const verts = await readTops(job.url, job.ids);
         verts.forEach((list, id) => {
           const old = lampCache.get(id);
-          if (!old || job.ge < old.ge){ lampCache.set(id, { pts: lampPoints(list), ge: job.ge, area: job.area }); lampVersion++; }
+          if (old && job.ge >= old.ge) return;
+          const up = C.Ellipsoid.WGS84.geodeticSurfaceNormal(list[0], new C.Cartesian3());
+          let lo = Infinity, hi = -Infinity;
+          for (const p of list){ const h = C.Cartesian3.dot(C.Cartesian3.subtract(p, list[0], new C.Cartesian3()), up); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+          lampCache.set(id, { pts: hi - lo > 60 ? lampPoints(list) : [], ge: job.ge, area: job.area }); lampVersion++; // 60mを超える建物だけ
         });
       } catch (e) { console.warn('lamp', e); }
       await new Promise(r => setTimeout(r, 30));
@@ -1971,17 +1991,41 @@
         const ids = new Map();
         for (let i = 0; i < c.featuresLength; i++){
           const f = c.getFeature(i);
-          if (Number(f.getProperty('bldg:measuredHeight')) >= 60){
+          // 候補：記録の高さが45m以上・15階以上・高さの記録がないもの。最終的には形の高さで判定する
+          const mh = Number(f.getProperty('bldg:measuredHeight'));
+          if (!(mh > 0) || mh >= 45 || Number(f.getProperty('bldg:storeysAboveGround')) >= 15){
             const id = f.getProperty('gml_id');
             if (!(lampCache.get(id)?.ge <= t.geometricError)) ids.set(i, id);
           }
         }
         if (ids.size) lampQueue.push({ url, ids, ge: t.geometricError, area: rec.area.c });
+        const here = []; for (let i = 0; i < c.featuresLength; i++) here.push(c.getFeature(i).getProperty('gml_id'));
+        tileIds.set(url, here);
+      }
+    });
+    state.placed.forEach(item => {
+      const want = new Set(item.gmlIds || []), st = item.tileset?.root ? [item.tileset.root] : [];
+      while (st.length){
+        const t = st.pop(); (t.children || []).forEach(c => st.push(c));
+        const c = t.content, url = tileUrl(t), key = 'copy|' + url + '|' + [...want].join();
+        if (!url || !c || !c.featuresLength || lampDone.has(key)) continue;
+        lampDone.add(key);
+        const ids = new Map();
+        for (let i = 0; i < c.featuresLength; i++){
+          const id = c.getFeature(i).getProperty('gml_id');
+          if (want.has(id) && !(lampCache.get(id)?.ge <= 0)) ids.set(i, id);
+        }
+        if (ids.size) lampQueue.push({ url, ids, ge: 0, area: 'copy' });
       }
     });
     lampWorker();
   }
   let lampKey = '';
+  function shownIds(){
+    const set = new Set();
+    state.loaded.forEach(rec => (rec.tileset?._selectedTiles || []).forEach(t => (tileIds.get(tileUrl(t)) || []).forEach(id => set.add(id))));
+    return set;
+  }
   const blinkList = [];                       // 灯りと、そのビルの点滅のずれ
   const phases = new Map();                   // ビルごとにランダムなずれ（0〜3秒）
   const phaseOf = id => { if (!phases.has(id)) phases.set(id, { shift: Math.random() * 3000, bulb: Math.random() < 0.45,
@@ -1989,7 +2033,8 @@
   const LED = C.Color.fromCssColorString('#ff3a2a'), BULB = C.Color.fromCssColorString('#ff5a1e');
   function rebuildLamps(){
     const r = rangeKm();
-    const key = [lampVersion, [...state.loaded.keys()], state.placed.map(p => p.gmlIds.join()), hiddenIds().size, r, clipCenter?.lon, clipCenter?.lat].join('|');
+    const shown = shownIds();
+    const key = [lampVersion, [...shown].filter(id => lampCache.get(id)?.pts.length).join(), [...state.loaded.keys()], state.placed.map(p => p.gmlIds.join()), hiddenIds().size, r, clipCenter?.lon, clipCenter?.lat].join('|');
     if (key === lampKey) return; lampKey = key;
     lamps.removeAll(); blinkList.length = 0;
     const add = (p, phase) => blinkList.push({ phase, dot: lamps.add({ position: p, pixelSize: 3.2, color: C.Color.fromCssColorString('#ff3a2a'),
@@ -1999,7 +2044,7 @@
     const hid = hiddenIds();
     lampCache.forEach((v, id) => {
       const rec = state.loaded.get(v.area);
-      if (!rec?.tileset || hid.has(id)) return;
+      if (!rec?.tileset || hid.has(id) || !shown.has(id)) return;
       v.pts.forEach(p => {
         const w = C.Matrix4.multiplyByPoint(rec.tileset.modelMatrix, p, new C.Cartesian3());
         if (center && C.Cartesian3.distance(w, center) > r * 1000 + 100) return;
@@ -2028,7 +2073,7 @@
       l.dot.color = col.withAlpha(k); l.dot.outlineColor = col.withAlpha(0.28 * k);
     });
   });
-  window._lamps = { blinkList, lampCache, lamps, scanTall, rebuildLamps, lampQueue };
+  window._lamps = { tileIds, shownIds, blinkList, lampCache, lamps, scanTall, rebuildLamps, lampQueue };
 
   window._dbg = { state, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature, place: p => place(p), toggleGroupPart, placeAt: (c, o) => placeAt(c, o) }; // デバッグ用
   // ---------- 自動保存・自動復旧 ----------
