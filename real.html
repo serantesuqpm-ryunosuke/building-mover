@@ -636,10 +636,8 @@
       // 昼＝日本時間13:00、夜＝日本時間21:00に固定
       : C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), state.timeMode === 'night' ? 12 : 4, 0, 0)));
     viewer.clock.shouldAnimate = real;         // 現実の時間は、時計が進むのに合わせて太陽も動く
-    scene.globe.enableLighting = state.timeMode !== 'noon'; // 昼以外は、地面も朝・夕・夜の明るさになる
-    // Cesiumは初期設定だと「宇宙から見たときだけ」地面の明暗をつけるので、近くで見ても効くようにする
-    scene.globe.lightingFadeOutDistance = 0; scene.globe.lightingFadeInDistance = 1;
-    scene.globe.nightFadeOutDistance = 0; scene.globe.nightFadeInDistance = 1;
+    // ※ 地面には光の計算（enableLighting）を使わない。夜に地面が真っ黒になり、衛星写真が見えなくなるため。
+    //   かわりに、下の updateShadows で航空写真の明るさを少し下げて夜らしくする
   }
   // 夜モードや、現実の時間で日が沈んだときは、建物も暗くする（1＝昼の明るさ、0.3＝夜）
   function nightFactor(){
@@ -683,7 +681,10 @@
     const dir = C.Cartesian3.normalize(C.Cartesian3.subtract(sun, p, new C.Cartesian3()), new C.Cartesian3());
     return 90 - C.Math.toDegrees(C.Cartesian3.angleBetween(up, dir));
   }
-  function updateShadows(){ lastDim = Math.round(nightFactor() * 20) / 20; viewer.shadows = state.quality === 'high' && sunElevation() > 3; }
+  function updateShadows(){ lastDim = Math.round(nightFactor() * 20) / 20;
+    const bright = lastDim >= 1 ? 1 : 0.3 + 0.7 * lastDim;   // 夜でも約半分の明るさで写真が見える
+    for (let i = 0; i < viewer.imageryLayers.length; i++) viewer.imageryLayers.get(i).brightness = bright;
+    viewer.shadows = state.quality === 'high' && sunElevation() > 3; }
   setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } updateShadows(); }, 60000);
   function setTimeMode(m){
     state.timeMode = m; store.set('timeMode', m);
