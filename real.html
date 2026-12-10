@@ -78,6 +78,7 @@
 })();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Cesium.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/draco_decoder.js"></script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.123.0/Build/Cesium/Widgets/widgets.css">
 <style>
   :root{
@@ -692,6 +693,7 @@
     // 影：高画質は全部の建物。標準でも「置いた建物」だけは、置いた場所の太陽で地面に影を落とす
     const hi = state.quality === 'high';
     state.loaded.forEach(r => { if (r.tileset) r.tileset.shadows = hi ? C.ShadowMode.CAST_ONLY : C.ShadowMode.DISABLED; });
+    updateLights();
     const copies = state.placed.length > 0 || !!state.ghost;
     viewer.shadows = (hi || (copies && !window.__dkbIOS)) && sunElevation() > 3; }
   setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } updateShadows(); }, 60000);
@@ -768,11 +770,214 @@
   // 影のための切り抜き：上の切り抜き面は、Cesiumが「影を描くとき」には効かないため、
   // 範囲の外の（見えない）建物の影が地面に残っていた。建物を描くプログラム（シェーダー）の中で
   // 「円の外の部分は描かない」ようにすると、影を描くときにも同じ処理が通るので、影も円の中だけになる
+
+  // ===== 夜の窓の明かり（写真もAIも使わず、壁に窓の大きさの明かりを並べる） =====
+  // 有名な建物：[経度, 緯度, 一番上の高さ(m), 種類の番号は並び順 1〜6]
+  const LANDMARKS = [
+    [139.74059, 35.66079, 349], // 麻布台ヒルズ森JPタワー
+    [139.74033, 35.66213, 256], // 麻布台ヒルズ レジデンス
+    [139.74540, 35.65861, 344], // 東京タワー
+    [139.81070, 35.71006, 637], // 東京スカイツリー
+    [139.76600, 35.68124, 48],  // 東京駅丸の内駅舎
+    [139.63148, 35.45468, 300], // 横浜ランドマークタワー
+  ];
+  const lmWorld = LANDMARKS.map(([lon, lat, h]) => C.Cartesian3.fromDegrees(lon, lat, h));
+  function lmUniforms(){
+    const u = {};
+    for (let i = 1; i <= 6; i++) u['u_c' + i] = { type: C.UniformType.VEC3, value: new C.Cartesian3(1e9, 1e9, 1e9) };
+    return u;
+  }
+  // コピーした建物が、どの有名な建物かを調べる（元の場所との距離で判断。違えば -1）
+  function landmarkOf(item){
+    if (!item.sel?.anchor) return -1;
+    const c = C.Cartographic.fromCartesian(item.sel.anchor);
+    return LANDMARKS.findIndex(([lon, lat], i) => C.Cartesian3.distance(
+      C.Cartesian3.fromRadians(c.longitude, c.latitude), C.Cartesian3.fromDegrees(lon, lat)) < (i === 4 ? 120 : 45));
+  }
+  // 中心の位置は、ちらつかないように毎回「カメラから見た位置」にして渡す
+  const toEye = p => C.Matrix4.multiplyByPoint(viewer.camera.viewMatrix, p, new C.Cartesian3());
+  viewer.scene.preRender.addEventListener(() => {
+    if (lastDim > 0.35) return;
+    const time = performance.now() / 1000;
+    rangeShader.setUniform('u_time', time); copyShader.setUniform('u_time', time); copyShaders.forEach(sh => sh.setUniform('u_time', time));
+    for (let i = 0; i < 6; i++){
+      const e = toEye(lmWorld[i]);
+      rangeShader.setUniform('u_c' + (i + 1), e); copyShader.setUniform('u_c' + (i + 1), new C.Cartesian3(1e9, 1e9, 1e9));
+    }
+    copyShaders.forEach((sh, item) => {
+      if (!state.placed.includes(item)) return void copyShaders.delete(item);
+      const k = landmarkOf(item), c = C.Cartographic.fromCartesian(item.dest);
+      const top = C.Cartesian3.fromRadians(c.longitude, c.latitude, item.destH + (item.height || 60));
+      sh.setUniform('u_c' + (k + 1), toEye(top));
+    });
+  });
+
+  const WINDOW_GLSL = `
+    float dkbHash(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+    float dkbNoise(vec2 x){ vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(dkbHash(vec3(i, 1.0)), dkbHash(vec3(i + vec2(1, 0), 1.0)), f.x),
+                 mix(dkbHash(vec3(i + vec2(0, 1), 1.0)), dkbHash(vec3(i + vec2(1, 1), 1.0)), f.x), f.y); }
+    // 窓1つ1つの「点いている度合い」。35〜150秒ごとに点くか消えるかを選び直す。半分はぱっと、半分はゆっくり切り替わる
+    float dkbSwitch(vec3 key, float prob){
+      float per = mix(35.0, 150.0, dkbHash(key + 1.7));
+      float tt = u_time + dkbHash(key + 3.1) * per, k = floor(tt / per), since = tt - k * per;
+      float slow = step(0.5, dkbHash(key + 5.3));
+      float dur = mix(0.08, mix(1.5, 4.5, dkbHash(key + 7.9)), slow);
+      float now = step(dkbHash(key + vec3(mod(k, 211.0) * 0.371)), prob);
+      float before = step(dkbHash(key + vec3(mod(k - 1.0, 211.0) * 0.371)), prob);
+      return mix(before, now, smoothstep(0.0, dur, since));
+    }
+    // ===== 有名な建物のライトアップ =====
+    float dkbBand(float x, float a, float b, float soft){ return smoothstep(a - soft, a + soft, x) * (1.0 - smoothstep(b - soft, b + soft, x)); }
+    bool dkbLandmark(FragmentInput fsInput, inout czm_modelMaterial material, vec3 cEC, int kind){
+      vec3 rel = (czm_inverseView * vec4(fsInput.attributes.positionEC - cEC, 0.0)).xyz; // 建物の中心の一番上からの位置
+      float h = dot(rel, u_up);                         // 一番上を0として下がマイナス
+      vec3 hor = rel - h * u_up;
+      float dist = length(hor);
+      vec3 gn = normalize(cross(dFdx(fsInput.attributes.positionEC), dFdy(fsInput.attributes.positionEC))); // 形そのものから面の向きを求める
+      vec3 nW = normalize((czm_inverseView * vec4(gn, 0.0)).xyz);
+      bool wall = abs(dot(nW, u_up)) < 0.35;
+      vec3 t = normalize(cross(u_up, nW) + vec3(1e-5));
+      float a = dot(hor, t);                            // 壁の中央（建物の中心の正面）からの横の距離
+      float fw = fwidth(a) + 0.2;
+      vec3 e = vec3(0.0);
+      if (kind == 1 || kind == 2){                      // 麻布台ヒルズ（1＝森JPタワー、2＝レジデンス）
+        if (dist > (kind == 1 ? 62.0 : 45.0) || h < -340.0 || h > 12.0) return false;
+        float down = -h;
+        bool home = kind == 2 || down < 58.0;           // 上の階は住宅 → 暖かいオレンジ
+        float fl = floor(h / 4.3), fy = fract(h / 4.3);
+        float col = floor(a / (home ? 3.6 : 3.0)), fx = fract(a / (home ? 3.6 : 3.0));
+        float r = dkbHash(vec3(col, fl, 21.0)), row = dkbHash(vec3(fl, 5.0, float(kind)));
+        float far = clamp((fwidth(h) / 4.3 - 0.3) * 2.0, 0.0, 1.0);
+        if (wall){
+          if (home){
+            float on = dkbSwitch(vec3(col, fl, 21.0), 0.62) * dkbBand(fx, 0.12, 0.86, 0.12) * dkbBand(fy, 0.24, 0.74, 0.12);
+            vec3 warm = mix(vec3(1.0, 0.52, 0.16), vec3(1.0, 0.76, 0.42), dkbHash(vec3(col, fl, 3.0)));
+            e += warm * mix(on, 0.22, far) * (0.55 + 0.4 * dkbHash(vec3(fl, col, 8.0)));
+          } else {                                       // オフィス階：白い光が横にならぶ
+            float on = step(row, 0.62) * dkbSwitch(vec3(col, fl, 51.0), 0.88) * dkbBand(fx, 0.08, 0.92, 0.10) * dkbBand(fy, 0.30, 0.68, 0.10);
+            e += vec3(0.80, 0.90, 1.0) * mix(on, 0.20, far) * (0.50 + 0.30 * row);
+          }
+          e *= smoothstep(1.5, 4.0, abs(a));             // 縦の白い線のまわりは少し空ける
+          float line = 1.0 - smoothstep(1.1, 1.1 + fw, abs(a));
+          e += vec3(0.93, 0.97, 1.0) * line * 1.15;      // 中央の白いライトアップ（一番上まで）
+          e += vec3(0.55, 0.65, 0.80) * exp(-a * a / 14.0) * 0.18; // 線のまわりのにじみ
+        }
+        float crown = smoothstep(-13.0, -5.0, h);         // 頭頂部（花びら）の白いライトアップ
+        float rim = smoothstep(-3.5, -1.0, h);
+        float ring = dkbBand(fract(h / 3.2), 0.25, 0.65, 0.12);
+        e = mix(e, vec3(0.95, 0.97, 1.0) * (wall ? (0.22 + 0.55 * ring) : 0.20), crown * 0.9);
+        if (wall) e += vec3(1.0) * rim * 0.9;
+      } else if (kind == 3){                            // 東京タワー：ライトアップなし（窓の明かりも出さない）
+        if (dist > 75.0 || h < -345.0 || h > 8.0) return false;
+      } else if (kind == 4){                            // 東京スカイツリー：「粋」の水色
+        if (dist > 70.0 || h < -645.0 || h > 12.0) return false;
+        float deck = dkbBand(-h, 180.0, 205.0, 4.0) + dkbBand(-h, 270.0, 295.0, 4.0);
+        e = vec3(0.20, 0.62, 1.0) * (0.35 + 0.30 * dkbBand(fract(h / 12.0), 0.2, 0.7, 0.2)) + vec3(0.9, 0.97, 1.0) * deck * 0.7;
+      } else if (kind == 5){                            // 東京駅丸の内駅舎：下からのやわらかい暖色
+        vec3 east = normalize(cross(vec3(0.0, 0.0, 1.0), u_up));
+        vec3 north = cross(u_up, east);
+        if (abs(dot(hor, east)) > 45.0 || abs(dot(hor, north)) > 175.0 || h < -55.0 || h > 8.0) return false;
+        if (wall) e = vec3(1.0, 0.62, 0.24) * mix(0.62, 0.22, clamp((h + 45.0) / 40.0, 0.0, 1.0))
+                      * (0.75 + 0.25 * dkbBand(fract(a / 5.0), 0.25, 0.75, 0.15));
+      } else if (kind == 6){                            // 横浜ランドマークタワー（写真を参考）
+        if (dist > 58.0 || h < -300.0 || h > 10.0) return false;
+        float down = -h;                                // 一番上からの距離（m）
+        float fl = floor(h / 4.4), fy = fract(h / 4.4);
+        float col = floor(a / 3.2), fx = fract(a / 3.2);
+        float far = clamp((fwidth(h) / 4.4 - 0.3) * 2.0, 0.0, 1.0);
+        float row = dkbHash(vec3(fl, 6.0, 2.0)), r = dkbHash(vec3(col, fl, 31.0));
+        if (wall){
+          if (down > 98.0 && down < 285.0){             // オフィス階：明るい白の横じま
+            float dark = dkbBand(down, 150.0, 169.0, 1.0) + dkbBand(down, 254.0, 272.0, 1.0);   // 暗い階（飾り照明の段）
+            float on = step(0.07, row) * dkbSwitch(vec3(col, fl, 61.0), 0.90) * dkbBand(fx, 0.04, 0.96, 0.08) * dkbBand(fy, 0.34, 0.70, 0.10);
+            e = vec3(0.90, 0.94, 1.0) * mix(on, 0.30, far) * (0.62 + 0.38 * row) * (1.0 - dark);
+          } else if (down >= 12.0 && down <= 98.0){     // 上のホテル階：暖かい色がまばら
+            float on = dkbSwitch(vec3(col, fl, 31.0), 0.17) * dkbBand(fx, 0.18, 0.82, 0.12) * dkbBand(fy, 0.26, 0.72, 0.12);
+            e = vec3(1.0, 0.58, 0.20) * mix(on, 0.06, far) * (0.55 + 0.45 * dkbHash(vec3(fl, col, 4.0)));
+          }
+          // 上の階の両端にのびる白い縦の線
+          float edge = 1.0 - smoothstep(1.0, 1.0 + fw, abs(abs(a) - 17.0));
+          e += vec3(0.93, 0.96, 1.0) * edge * dkbBand(down, 9.0, 88.0, 1.5) * 1.1;
+          // 暗い段にある三角形の白い明かり（3つ並び）
+          for (int k = 0; k < 2; k++){
+            float top = k == 0 ? 155.0 : 259.0;
+            float ty = (down - top + 3.0) / 15.0;             // 0＝三角の頂点、1＝底
+            float tx = abs(fract(a / 9.0 + 0.5) - 0.5) * 2.0;
+            if (abs(a) < 13.5 && ty > 0.0 && ty < 1.0)
+              e += vec3(1.0, 0.97, 0.90) * (1.0 - smoothstep(ty * 0.85 - 0.08, ty * 0.85 + 0.08, tx)) * 0.95;
+          }
+          // 頭頂部の中央のピンク色の明かり
+          e += vec3(1.0, 0.36, 0.62) * dkbBand(down, 3.0, 14.0, 1.0) * (1.0 - smoothstep(8.0, 10.0, abs(a))) * 0.85;
+          // 角にならぶ小さな赤い灯
+          float red = (1.0 - smoothstep(0.7, 0.7 + fw, abs(abs(a) - 21.5))) * (1.0 - smoothstep(1.2, 2.6, abs(mod(down, 34.0) - 17.0)));
+          e += vec3(1.0, 0.10, 0.08) * red * step(down, 255.0);
+        }
+      } else return false;
+      material.emissive += e;
+      return true;
+    }
+    // 建物の目印の色を読み取る（1＝オフィス）。Cesium 1.123 の内部の色テーブルを参照する
+    float dkbOffice(float id){
+      #if defined(HAS_SELECTED_FEATURE_ID) && !defined(MULTILINE_BATCH_TEXTURE)
+        vec4 c = texture(model_batchTexture, vec2(model_textureStep.y + id * model_textureStep.x, 0.5));
+        return (c.r > 0.999 && c.g > 0.999 && c.b < 0.999 && c.b > 0.99) ? 1.0 : 0.0;
+      #else
+        return 0.0;
+      #endif
+    }
+    void dkbWindows(FragmentInput fsInput, inout czm_modelMaterial material){
+      if (u_night < 0.5) return;
+      if (dkbLandmark(fsInput, material, u_c1, 1)) return;
+      if (dkbLandmark(fsInput, material, u_c2, 2)) return;
+      if (dkbLandmark(fsInput, material, u_c3, 3)) return;
+      if (dkbLandmark(fsInput, material, u_c4, 4)) return;
+      if (dkbLandmark(fsInput, material, u_c5, 5)) return;
+      if (dkbLandmark(fsInput, material, u_c6, 6)) return;
+      vec3 p = fsInput.attributes.positionMC;
+      vec3 up = normalize((czm_inverseModel * vec4(u_up, 0.0)).xyz);
+      vec3 n = normalize((czm_inverseModel * vec4((czm_inverseView * vec4(fsInput.attributes.normalEC, 0.0)).xyz, 0.0)).xyz);
+      if (abs(dot(n, up)) > 0.3) return;                 // 屋根は光らせない（壁だけ）
+      vec3 t = normalize(cross(up, n));
+      vec2 uv = vec2(dot(p, t) / 4.4, dot(p, up) / 4.0);
+      float id = float(fsInput.featureIds.featureId_0);
+      float rate = 0.10 + 0.22 * dkbHash(vec3(id, 7.0, 3.0));
+      // 筆でのせたように、輪郭を少しゆらす
+      vec2 w = uv + (vec2(dkbNoise(uv * 2.6), dkbNoise(uv * 2.6 + 17.0)) - 0.5) * 0.22;
+      vec2 base = floor(w);
+      vec3 sum = vec3(0.0);
+      float office = dkbOffice(id);
+      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++){   // 周りの明かりもにじませる
+        vec2 c = base + vec2(float(i), float(j));
+        float floorOn = dkbHash(vec3(c.y, id, 11.0));
+        float need = rate * (floorOn > 0.8 ? 2.0 : 0.85);
+        if (office > 0.5) need = floorOn > 0.55 ? 0.80 : 0.10;   // オフィス：点いている階はまとめて
+        float sw = dkbSwitch(vec3(c, id), need);
+        if (sw < 0.004) continue;
+        vec2 jit = vec2(dkbHash(vec3(c, id + 4.0)), dkbHash(vec3(c.yx, id + 9.0))) - 0.5;
+        vec2 d = w - (c + 0.5 + jit * 0.35);
+        vec2 q = abs(d) * vec2(2.6, 3.4);
+        float core = 1.0 - smoothstep(0.45, 1.35, pow(pow(q.x, 3.0) + pow(q.y, 3.0), 0.3333)); // 角の丸い、ふちがにじんだ窓
+        float halo = exp(-dot(d, d) * 4.0) * 0.26;                       // まわりにうっすら色がしみる
+        vec3 col = mix(vec3(1.0, 0.60, 0.26), vec3(1.0, 0.86, 0.64), dkbHash(vec3(c, id + 6.0)));
+        if (office > 0.5 && dkbHash(vec3(c.y, id, 41.0)) < 0.82) col = vec3(0.82, 0.91, 1.0); // 白い蛍光灯の色（一部の階は暖色）
+        sum += sw * col * (core + halo) * (0.35 + 0.65 * dkbHash(vec3(c.yx, id + 2.0)));
+      }
+      sum *= 0.80 + 0.4 * dkbNoise(uv * vec2(2.0, 3.0) + id);           // 絵の具のむら
+      float far = clamp((max(fwidth(uv.x), fwidth(uv.y)) - 0.35) * 1.8, 0.0, 1.0);
+      float wash = rate * (0.35 + 0.5 * dkbNoise(uv * 0.35 + id));      // 遠くは、ぼんやりとした色のにじみに
+      sum = mix(sum, mix(vec3(1.0, 0.64, 0.30), vec3(0.80, 0.90, 1.0), office) * wash * (0.40 + 0.20 * office), far);
+      sum = sum / (1.0 + sum * 0.9);                                   // 明るくなりすぎないように
+      material.emissive += sum * 0.68;
+    }`;
   const rangeShader = new C.CustomShader({
     uniforms: {
       u_center: { type: C.UniformType.VEC3, value: new C.Cartesian3() },
       u_up: { type: C.UniformType.VEC3, value: new C.Cartesian3(0, 0, 1) },
       u_radius: { type: C.UniformType.FLOAT, value: 1e9 },
+      u_night: { type: C.UniformType.FLOAT, value: 0 },
+      ...lmUniforms(),
+      u_time: { type: C.UniformType.FLOAT, value: 0 },
     },
     // ※ Cesiumは、ふつうの（不透明な）建物の影を描くとき、色を決める処理（下の fragmentMain）を省略する。
     //   そこで、形を決める処理（vertexMain）でも、円の外の頂点を地下深く（30km下）へ沈めて、影を落とさないようにする
@@ -786,13 +991,37 @@
           vsOutput.positionMC = (czm_inverseModel * vec4(wc, 1.0)).xyz;
         }
       }`,
-    fragmentShaderText: `
+    fragmentShaderText: WINDOW_GLSL + `
       void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+        dkbWindows(fsInput, material);
         vec3 d = fsInput.attributes.positionWC - u_center;
         vec3 h = d - dot(d, u_up) * u_up;            // 地面にそった水平方向の距離
         if (dot(h, h) > u_radius * u_radius) discard; // 円の外は描かない（影も）
       }`,
   });
+  // 置いた建物（コピー）用：切り抜きはせず、窓の明かりだけ
+  const makeCopyShader = () => new C.CustomShader({
+    uniforms: { u_up: { type: C.UniformType.VEC3, value: new C.Cartesian3(0, 0, 1) }, u_night: { type: C.UniformType.FLOAT, value: 0 }, ...lmUniforms(), u_time: { type: C.UniformType.FLOAT, value: 0 } },
+    fragmentShaderText: WINDOW_GLSL + `
+      void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) { dkbWindows(fsInput, material); }`,
+  });
+  const copyShader = makeCopyShader();
+  const copyShaders = new Map(); // 有名な建物をコピーした場合：置いた場所を中心にした専用の明かり
+  function updateLights(){
+    const night = lastDim <= 0.35 ? 1 : 0;
+    const { lon, lat } = viewCenter();
+    const up = C.Ellipsoid.WGS84.geodeticSurfaceNormal(C.Cartesian3.fromDegrees(lon, lat), new C.Cartesian3());
+    for (const sh of [rangeShader, copyShader]){ sh.setUniform('u_night', night); sh.setUniform('u_up', up); }
+    state.placed.forEach(p => {
+      if (!p.tileset) return;
+      const k = landmarkOf(p);
+      let sh = copyShader;
+      if (k >= 0){ sh = copyShaders.get(p) || makeCopyShader(); copyShaders.set(p, sh); }
+      sh.setUniform('u_night', night); sh.setUniform('u_up', up);
+      if (p.tileset.customShader !== sh) p.tileset.customShader = sh;
+    });
+  }
+
   function updateRangeShader(){
     const r = rangeKm();
     if (r === Infinity || !clipCenter){ rangeShader.setUniform('u_radius', 1e9); return; }
@@ -945,6 +1174,7 @@
       ts.modelMatrix = C.Matrix4.fromTranslation(C.Cartesian3.multiplyByScalar(n, -rec.offset, n));
       ts.shadows = state.quality === 'high' ? C.ShadowMode.CAST_ONLY : C.ShadowMode.DISABLED; // 影は地面に落とすだけ。建物の外壁は暗くしない
       applyClip(rec);                      // 「3Dで表示する範囲」の切り抜き
+      ts.customShader = rangeShader; updateLights();
       scene.primitives.add(ts);
       // 自動復旧：建物データの読み込みに失敗したら、少し待ってこの区を読み込み直す（最大2回）
       ts.tileFailed.addEventListener(e => {
@@ -1051,6 +1281,9 @@
   const q = s => "'" + String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
   // 「このIDのどれか」を表す表示条件（まとめた建物は複数のIDを持つ）
   const idsExpr = ids => ids.map(id => '${gml_id} === ' + q(id)).join(' || ');
+  // PLATEAUの用途が「業務施設」「官公庁施設」＝オフィス。目印の色をつけて、明かりのプログラムに伝える
+  const OFFICE_IF = "${feature['bldg:usage']} === '業務施設' || ${feature['bldg:usage']} === '官公庁施設'";
+  const copyColor = () => ({ conditions: [[OFFICE_IF, "color('#fffffe')"], ['true', "color('white')"]] });
   function refreshStyles(){
     const hid = [...hiddenIds()].map(id => ['${gml_id} === ' + q(id), 'false']);
     const color = state.sel ? state.sel.gmlIds.map(id => ['${gml_id} === ' + q(id), "color('#ffd400')"]) : [];
@@ -1058,7 +1291,7 @@
       if (!rec.tileset) return;
       rec.tileset.style = new C.Cesium3DTileStyle({
         show: { conditions: [...hid, ['true', 'true']] },
-        color: { conditions: [...color, ['true', "color('white')"]] },
+        color: { conditions: [...color, [OFFICE_IF, "color('#fffffe')"], ['true', "color('white')"]] },
       });
     });
   }
@@ -1381,7 +1614,7 @@
     const ts = await loadCopy(sel.pieces);
     ts.style = new C.Cesium3DTileStyle({
       show: idsExpr(sel.gmlIds),
-      color: alpha < 1 ? `color('#ffffff', ${alpha})` : "color('white')",
+      color: alpha < 1 ? `color('#ffffff', ${alpha})` : copyColor(),
     });
     ts.show = false;
     scene.primitives.add(ts);
@@ -1504,7 +1737,7 @@
     const destH = footGround(destCart, state.sel.foot, rot) ?? destCart.height;
     const m = placementMatrix(destCart, rot, destH);
     const ts = g.tileset; ts.modelMatrix = m; ts.show = true;
-    ts.style = new C.Cesium3DTileStyle({ show: idsExpr(state.sel.gmlIds), color: "color('white')" });
+    ts.style = new C.Cesium3DTileStyle({ show: idsExpr(state.sel.gmlIds), color: copyColor() });
     state.ghost = null;
 
     const hid = new Set();
@@ -1652,6 +1885,151 @@
     $('recBtn').textContent = BILLING ? '動画を録画 👑' : '動画を録画'; $('recBtn').disabled = false;
   };
 
+  // ===== 航空障害灯：高さ60m以上の建物の一番上に、赤い点滅灯をつける =====
+  // 建物ごとの屋上の位置はCesiumから直接は分からないので、建物データ（タイル）の形を読み取って、一番高い場所を探す
+  const lampCache = new Map();   // gml_id -> { pts:[元データの位置], ge:細かさ }
+  const lampDone = new Set(), lampQueue = [];
+  let lampVersion = 0, lampBusy = false, dracoModule = null;
+  const lamps = scene.primitives.add(new C.PointPrimitiveCollection());
+  const getDraco = () => dracoModule || (dracoModule = new Promise(res => DracoDecoderModule({ onModuleLoaded: m => res({ m }) })));
+
+  async function readTops(url, ids){
+    const { m: draco } = await getDraco();
+    const buf = await (await fetch(url)).arrayBuffer(), dv = new DataView(buf);
+    const glbAt = 28 + [12, 16, 20, 24].reduce((n, o) => n + dv.getUint32(o, true), 0);
+    const jlen = dv.getUint32(glbAt + 12, true);
+    const gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, glbAt + 20, jlen)));
+    const binAt = glbAt + 20 + jlen + 8;
+    const rtc = C.Cartesian3.fromArray(gltf.extensions?.CESIUM_RTC?.center || [0, 0, 0]);
+    const verts = new Map();
+    for (const mesh of gltf.meshes) for (const prim of mesh.primitives){
+      const d = prim.extensions?.KHR_draco_mesh_compression; if (!d) continue;
+      const bv = gltf.bufferViews[d.bufferView];
+      const bytes = new Int8Array(buf.slice(binAt + (bv.byteOffset || 0), binAt + (bv.byteOffset || 0) + bv.byteLength));
+      const decoder = new draco.Decoder(), db = new draco.DecoderBuffer(), dm = new draco.Mesh();
+      db.Init(bytes, bytes.length); decoder.DecodeBufferToMesh(db, dm);
+      const read = id => { const a = new draco.DracoFloat32Array(); decoder.GetAttributeFloatForAllPoints(dm, decoder.GetAttributeByUniqueId(dm, id), a); return a; };
+      const pos = read(d.attributes.POSITION), bat = read(d.attributes._BATCHID);
+      for (let i = 0; i < dm.num_points(); i++){
+        const id = ids.get(bat.GetValue(i)); if (!id) continue;
+        let list = verts.get(id); if (!list) verts.set(id, list = []);
+        // glTFは「上がY」なので「上がZ」の地球の座標に直す
+        list.push(new C.Cartesian3(rtc.x + pos.GetValue(i * 3), rtc.y - pos.GetValue(i * 3 + 2), rtc.z + pos.GetValue(i * 3 + 1)));
+      }
+      draco.destroy(pos); draco.destroy(bat); draco.destroy(dm); draco.destroy(db); draco.destroy(decoder);
+    }
+    return verts;
+  }
+  function lampPoints(list){
+    const enu = C.Transforms.eastNorthUpToFixedFrame(list[0]), inv = C.Matrix4.inverseTransformation(enu, new C.Matrix4());
+    const loc = list.map(p => C.Matrix4.multiplyByPoint(inv, p, new C.Cartesian3()));
+    const top = Math.max(...loc.map(p => p.z)), height = top - Math.min(...loc.map(p => p.z));
+    const roof = loc.filter(p => p.z > top - Math.max(8, height * 0.06));
+    // ビルが斜めに建っていても四隅が取れるように、屋上がいちばん小さい四角に収まる向きを探す
+    let best = null;
+    for (let deg = 0; deg < 90; deg += 3){
+      const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180);
+      let u0 = 1e9, u1 = -1e9, v0 = 1e9, v1 = -1e9;
+      for (const p of roof){ const u = p.x * c + p.y * s, v = -p.x * s + p.y * c; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+      const area = (u1 - u0) * (v1 - v0);
+      if (!best || area < best.area) best = { area, c, s, corners: [[u0, v0], [u1, v0], [u1, v1], [u0, v1]] };
+    }
+    const out = [];
+    for (const [cu, cv] of best.corners){ // 四角の4つの角に、いちばん近い屋上の点
+      const dist = p => Math.hypot(p.x * best.c + p.y * best.s - cu, -p.x * best.s + p.y * best.c - cv);
+      const near = roof.reduce((a, b) => dist(b) < dist(a) ? b : a);
+      // 同じ場所に縦に重なる点があるときは、いちばん上を使う
+      const high = roof.filter(p => Math.hypot(p.x - near.x, p.y - near.y) < 2).reduce((a, b) => b.z > a.z ? b : a, near);
+      if (out.every(q => Math.hypot(q.x - high.x, q.y - high.y) > 4)) out.push(high);
+    }
+    return out.map(p => C.Matrix4.multiplyByPoint(enu, new C.Cartesian3(p.x, p.y, p.z + 3.5), new C.Cartesian3()));
+  }
+  async function lampWorker(){
+    if (lampBusy) return; lampBusy = true;
+    while (lampQueue.length){
+      const job = lampQueue.shift();
+      try {
+        const verts = await readTops(job.url, job.ids);
+        verts.forEach((list, id) => {
+          const old = lampCache.get(id);
+          if (!old || job.ge < old.ge){ lampCache.set(id, { pts: lampPoints(list), ge: job.ge, area: job.area }); lampVersion++; }
+        });
+      } catch (e) { console.warn('lamp', e); }
+      await new Promise(r => setTimeout(r, 30));
+    }
+    lampBusy = false;
+  }
+  // 画面に出ているタイルから、60m以上の建物を探して順番に読み取る
+  function scanTall(){
+    state.loaded.forEach(rec => {
+      const st = rec.tileset ? [rec.tileset.root] : [];
+      while (st.length){
+        const t = st.pop(); (t.children || []).forEach(c => st.push(c));
+        const c = t.content, url = tileUrl(t);
+        if (!url || !c || !c.featuresLength || !t.contentReady || lampDone.has(url)) continue;
+        lampDone.add(url);
+        const ids = new Map();
+        for (let i = 0; i < c.featuresLength; i++){
+          const f = c.getFeature(i);
+          if (Number(f.getProperty('bldg:measuredHeight')) >= 60){
+            const id = f.getProperty('gml_id');
+            if (!(lampCache.get(id)?.ge <= t.geometricError)) ids.set(i, id);
+          }
+        }
+        if (ids.size) lampQueue.push({ url, ids, ge: t.geometricError, area: rec.area.c });
+      }
+    });
+    lampWorker();
+  }
+  let lampKey = '';
+  const blinkList = [];                       // 灯りと、そのビルの点滅のずれ
+  const phases = new Map();                   // ビルごとにランダムなずれ（0〜3秒）
+  const phaseOf = id => { if (!phases.has(id)) phases.set(id, { shift: Math.random() * 3000, bulb: Math.random() < 0.45,
+    up: 450 + Math.random() * 500, down: 600 + Math.random() * 600 }); return phases.get(id); };
+  const LED = C.Color.fromCssColorString('#ff3a2a'), BULB = C.Color.fromCssColorString('#ff5a1e');
+  function rebuildLamps(){
+    const r = rangeKm();
+    const key = [lampVersion, [...state.loaded.keys()], state.placed.map(p => p.gmlIds.join()), hiddenIds().size, r, clipCenter?.lon, clipCenter?.lat].join('|');
+    if (key === lampKey) return; lampKey = key;
+    lamps.removeAll(); blinkList.length = 0;
+    const add = (p, phase) => blinkList.push({ phase, dot: lamps.add({ position: p, pixelSize: 3.2, color: C.Color.fromCssColorString('#ff3a2a'),
+      outlineColor: C.Color.fromCssColorString('#ff2a1a').withAlpha(0.28), outlineWidth: 2,
+      scaleByDistance: new C.NearFarScalar(200, 1.5, 5000, 0.6) }) });
+    const center = r !== Infinity && clipCenter ? C.Cartesian3.fromDegrees(clipCenter.lon, clipCenter.lat, 0) : null;
+    const hid = hiddenIds();
+    lampCache.forEach((v, id) => {
+      const rec = state.loaded.get(v.area);
+      if (!rec?.tileset || hid.has(id)) return;
+      v.pts.forEach(p => {
+        const w = C.Matrix4.multiplyByPoint(rec.tileset.modelMatrix, p, new C.Cartesian3());
+        if (center && C.Cartesian3.distance(w, center) > r * 1000 + 100) return;
+        add(w, phaseOf(id));
+      });
+    });
+    // 置いた建物（コピー）にも、置いた場所でつける
+    state.placed.forEach(item => (item.gmlIds || []).forEach(id =>
+      lampCache.get(id)?.pts.forEach(p => add(C.Matrix4.multiplyByPoint(item.tileset.modelMatrix, p, new C.Cartesian3()), phaseOf(id + '@' + item.destH)))));
+  }
+  setInterval(() => { if (lastDim <= 0.35){ scanTall(); rebuildLamps(); } }, 1000);
+  // 点滅：どのビルも3秒間隔（1.5秒点いて1.5秒消える）。タイミングはビルごとにずらす
+  scene.preRender.addEventListener(() => {
+    lamps.show = lastDim <= 0.35;
+    if (!lamps.show) return;
+    const now = performance.now();
+    blinkList.forEach(l => {
+      const p = l.phase, x = (now + p.shift) % 3000;
+      let k = x < 1500 ? 1 : 0;                                   // LED：ぱっと点いて、ぱっと消える
+      if (p.bulb) k = x < 1500 ? Math.min(1, x / p.up) : Math.max(0, 1 - (x - 1500) / p.down); // 豆電球：じわっと
+      if (window.__steady) k = 1;
+      k = Math.round(k * 12) / 12;
+      if (l.k === k) return; l.k = k;
+      const col = p.bulb ? BULB : LED;
+      l.dot.show = k > 0;
+      l.dot.color = col.withAlpha(k); l.dot.outlineColor = col.withAlpha(0.28 * k);
+    });
+  });
+  window._lamps = { blinkList, lampCache, lamps, scanTall, rebuildLamps, lampQueue };
+
   window._dbg = { state, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature, place: p => place(p), toggleGroupPart, placeAt: (c, o) => placeAt(c, o) }; // デバッグ用
   // ---------- 自動保存・自動復旧 ----------
   // 置いた建物と視点を、このタブの中に自動保存（ページを読み込み直しても消えない）
@@ -1684,7 +2062,7 @@
     for (const s of saved.placed || []){
       try {
         const ts = await loadCopy(s.pieces);
-        ts.style = new C.Cesium3DTileStyle({ show: idsExpr(s.gmlIds || [s.gmlId]), color: "color('white')" });
+        ts.style = new C.Cesium3DTileStyle({ show: idsExpr(s.gmlIds || [s.gmlId]), color: copyColor() });
         ts.modelMatrix = C.Matrix4.unpack(s.matrix);
         scene.primitives.add(ts);
         if (s.sel) s.sel.anchor = C.Cartesian3.unpack(s.sel.anchor);
