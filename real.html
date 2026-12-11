@@ -247,6 +247,7 @@
       <span>時間</span>
       <div class="seg">
         <button id="tNoon">☀ 昼</button>
+        <button id="tDusk">🌇 夕方</button>
         <button id="tNight">🌙 夜</button>
         <button id="tReal">🕒 現実の時間</button>
       </div>
@@ -314,6 +315,7 @@
     <section class="note">
       3D建物：出典 国土交通省 Project PLATEAU（3D都市モデル、加工して作成）<br>
       航空写真・地図・標高（地形）：国土地理院（地理院タイル）<br>
+      街灯と車の光の位置：国土地理院ベクトルタイル（提供実験）を加工して作成<br>
       建物の形・テクスチャ・高さはPLATEAUのデータをそのまま使い、位置と向きだけを変えています。AIによる推定・変形は一切していません。
     </section>
   </aside>
@@ -524,6 +526,10 @@
   scene.globe.depthTestAgainstTerrain = true; // 山の向こう側や斜面に埋まった部分は隠れる
   // 月は表示しない（新月の日は、月の暗い面が太陽のそばに「黒い点」として映ってしまうため）
   if (scene.moon) scene.moon.show = false;
+  // 空の色も本物の太陽の位置から計算する（そのままだと、真上に太陽があるような光がもう一つ見える）
+  // 画面を描くたびに空の設定が上書きされるので、設定する関数の側で固定する
+  const setSkyLight = scene.skyAtmosphere.setDynamicLighting.bind(scene.skyAtmosphere);
+  scene.skyAtmosphere.setDynamicLighting = () => setSkyLight(C.DynamicAtmosphereLightingType.SUNLIGHT);
 
   // ---------- 画質の切り替え（標準／高画質） ----------
   // 方針：高画質でも「建物のデータ（形・外壁の写真・ロゴ）」と「太陽の光の当たり方」は標準とまったく同じ。
@@ -629,7 +635,7 @@
   scene.shadowMap.maximumDistance = 4000;
 
   // ---------- 時間：「昼」（いつでも明るく光沢が出る）／「現実の時間」（今の太陽の位置） ----------
-  state.timeMode = ['real', 'night'].includes(store.get('timeMode')) ? store.get('timeMode') : 'noon';
+  state.timeMode = ['real', 'night', 'dusk'].includes(store.get('timeMode')) ? store.get('timeMode') : 'noon';
   function applyTime(){
     const real = state.timeMode === 'real';
     const d = new Date();
@@ -637,6 +643,12 @@
       // 昼＝日本時間13:00、夜＝日本時間21:00に固定
       : C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), state.timeMode === 'night' ? 12 : 4, 0, 0)));
     viewer.clock.shouldAnimate = real;         // 現実の時間は、時計が進むのに合わせて太陽も動く
+    if (state.timeMode === 'dusk'){
+      for (let m = 6 * 60; m < 11 * 60; m += 3){        // 日本時間15時〜20時を調べる
+        viewer.clock.currentTime = C.JulianDate.fromDate(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, m, 0)));
+        if (sunElevation() < 1.0) break;
+      }
+    }
     // ※ 地面には光の計算（enableLighting）を使わない。夜に地面が真っ黒になり、衛星写真が見えなくなるため。
     //   かわりに、下の updateShadows で航空写真の明るさを少し下げて夜らしくする
   }
@@ -665,9 +677,10 @@
     const real = state.timeMode === 'real';
     $('tNoon').classList.toggle('on', state.timeMode === 'noon'); $('tNight').classList.toggle('on', state.timeMode === 'night'); $('tReal').classList.toggle('on', real);
     const now = new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
-    $('tHelp').textContent = real
+    $('tDusk').classList.toggle('on', state.timeMode === 'dusk');
+    $('tHelp').textContent = state.timeMode === 'dusk' ? '夕方：太陽が地平線の近くにきた時刻です。明かりが点き始めます。' : real
       ? `現実の時間（今 ${now}）の太陽で光と影を表示します。日が沈むと暗くなり、ビルの光沢も消えます。`
-      : state.timeMode === 'night' ? '夜：いつでも夜9時の暗い街になります（ビルの光沢は消え、窓の明かりは点きません）。'
+      : state.timeMode === 'night' ? '夜：いつでも夜9時の街になります（窓の明かりと街灯が点きます）。'
       : '昼：いつ開いても昼1時の光で、明るく光沢が出ます。';
   }
 
@@ -682,11 +695,21 @@
     const dir = C.Cartesian3.normalize(C.Cartesian3.subtract(sun, p, new C.Cartesian3()), new C.Cartesian3());
     return 90 - C.Math.toDegrees(C.Cartesian3.angleBetween(up, dir));
   }
+  function duskAmount(){
+    if (state.timeMode === 'noon') return 0;
+    if (state.timeMode === 'night') return 1;
+    return Math.max(0, Math.min(1, (6 - sunElevation()) / 11));
+  }
   function updateShadows(){ lastDim = Math.round(nightFactor() * 20) / 20;
+    state.dusk = duskAmount();
     const bright = lastDim >= 1 ? 1 : 0.3 + 0.7 * lastDim;   // 夜でも約半分の明るさで写真が見える
-    for (let i = 0; i < viewer.imageryLayers.length; i++) viewer.imageryLayers.get(i).brightness = bright;
+    for (let i = 0; i < viewer.imageryLayers.length; i++){
+      const l = viewer.imageryLayers.get(i);
+      if (l._dkbStreet){ l.show = state.dusk > 0.05; l.alpha = Math.min(1, state.dusk * 1.3); continue; }
+      l.brightness = bright * (1 - 0.25 * state.dusk); l.saturation = 1 - 0.45 * state.dusk;
+    }
     // 空：青い大気は昼の色のままなので、夜は消して星空を見せる。夕方は少しずつ暗くする
-    const night = lastDim <= 0.35;
+    const night = state.timeMode === 'night' || (state.timeMode !== 'noon' && sunElevation() < -7);
     scene.skyAtmosphere.show = !night;
     scene.globe.showGroundAtmosphere = !night;               // 地平線の白いもやも夜は消す
     scene.skyAtmosphere.brightnessShift = night ? 0 : (lastDim - 1) * 0.8;
@@ -696,7 +719,7 @@
     updateLights();
     const copies = state.placed.length > 0 || !!state.ghost;
     viewer.shadows = (hi || (copies && !window.__dkbIOS)) && sunElevation() > 3; }
-  setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } updateShadows(); }, 60000);
+  setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } updateShadows(); }, 4000);
   function setTimeMode(m){
     state.timeMode = m; store.set('timeMode', m);
     applyTime(); renderTime(); updateShadows();
@@ -803,7 +826,7 @@
   // 中心の位置は、ちらつかないように毎回「カメラから見た位置」にして渡す
   const toEye = p => C.Matrix4.multiplyByPoint(viewer.camera.viewMatrix, p, new C.Cartesian3());
   viewer.scene.preRender.addEventListener(() => {
-    if (lastDim > 0.35) return;
+    if (!(state.dusk > 0.02)) return;
     const time = performance.now() / 1000;
     rangeShader.setUniform('u_time', time); copyShader.setUniform('u_time', time); copyShaders.forEach(sh => sh.setUniform('u_time', time));
     for (let i = 0; i < 6; i++){
@@ -929,7 +952,7 @@
           e += vec3(1.0, 0.10, 0.08) * red * step(down, 255.0);
         }
       } else return false;
-      material.emissive += e;
+      material.emissive += e * smoothstep(0.2, 0.7, u_night);
       return true;
     }
     // 建物の目印の色を読み取る（1＝オフィス）。Cesium 1.123 の内部の色テーブルを参照する
@@ -942,7 +965,7 @@
       #endif
     }
     void dkbWindows(FragmentInput fsInput, inout czm_modelMaterial material){
-      if (u_night < 0.5) return;
+      if (u_night < 0.02) return;
       if (dkbLandmark(fsInput, material, u_c1, 1, u_x1)) return;
       if (dkbLandmark(fsInput, material, u_c2, 2, u_x2)) return;
       if (dkbLandmark(fsInput, material, u_c3, 3, vec3(1.0, 0.0, 0.0))) return;
@@ -954,36 +977,30 @@
       vec3 n = normalize((czm_inverseModel * vec4((czm_inverseView * vec4(fsInput.attributes.normalEC, 0.0)).xyz, 0.0)).xyz);
       if (abs(dot(n, up)) > 0.3) return;                 // 屋根は光らせない（壁だけ）
       vec3 t = normalize(cross(up, n));
-      vec2 uv = vec2(dot(p, t) / 4.4, dot(p, up) / 4.0);
       float id = float(fsInput.featureIds.featureId_0);
-      float rate = 0.10 + 0.22 * dkbHash(vec3(id, 7.0, 3.0));
-      // 筆でのせたように、輪郭を少しゆらす
-      vec2 w = uv + (vec2(dkbNoise(uv * 2.6), dkbNoise(uv * 2.6 + 17.0)) - 0.5) * 0.22;
-      vec2 base = floor(w);
-      vec3 sum = vec3(0.0);
       float office = dkbOffice(id);
-      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++){   // 周りの明かりもにじませる
-        vec2 c = base + vec2(float(i), float(j));
-        float floorOn = dkbHash(vec3(c.y, id, 11.0));
-        float need = rate * (floorOn > 0.8 ? 2.0 : 0.85);
-        if (office > 0.5) need = floorOn > 0.55 ? 0.80 : 0.10;   // オフィス：点いている階はまとめて
-        float sw = dkbSwitch(vec3(c, id), need);
-        if (sw < 0.004) continue;
-        vec2 jit = vec2(dkbHash(vec3(c, id + 4.0)), dkbHash(vec3(c.yx, id + 9.0))) - 0.5;
-        vec2 d = w - (c + 0.5 + jit * 0.35);
-        vec2 q = abs(d) * vec2(2.6, 3.4);
-        float core = 1.0 - smoothstep(0.45, 1.35, pow(pow(q.x, 3.0) + pow(q.y, 3.0), 0.3333)); // 角の丸い、ふちがにじんだ窓
-        float halo = exp(-dot(d, d) * 4.0) * 0.26;                       // まわりにうっすら色がしみる
-        vec3 col = mix(vec3(1.0, 0.60, 0.26), vec3(1.0, 0.86, 0.64), dkbHash(vec3(c, id + 6.0)));
-        if (office > 0.5 && dkbHash(vec3(c.y, id, 41.0)) < 0.82) col = vec3(0.82, 0.91, 1.0); // 白い蛍光灯の色（一部の階は暖色）
-        sum += sw * col * (core + halo) * (0.35 + 0.65 * dkbHash(vec3(c.yx, id + 2.0)));
+      float cw = office > 0.5 ? 2.2 : 3.0;
+      vec2 uv = vec2(dot(p, t) / cw, dot(p, up) / 3.6);
+      vec2 c = floor(uv), f = fract(uv);
+      float floorOn = dkbHash(vec3(c.y, id, 11.0));
+      float rate = 0.16 + 0.34 * dkbHash(vec3(id, 7.0, 3.0));
+      float need = office > 0.5 ? (floorOn > 0.50 ? 0.78 : 0.10) : rate * (floorOn > 0.8 ? 1.6 : 0.9);
+      float turn = step(dkbHash(vec3(c, id + 13.0)) * 0.9 + 0.05, u_night);   // この窓が点く時刻
+      float sw = dkbSwitch(vec3(c, id), need) * turn;
+      float win = dkbBand(f.x, 0.14, office > 0.5 ? 0.92 : 0.80, 0.07) * dkbBand(f.y, 0.30, 0.74, 0.08);
+      float kind = dkbHash(vec3(c, id + 6.0));
+      vec3 col = kind < 0.60 ? vec3(1.0, 0.66, 0.32) : (kind < 0.86 ? vec3(1.0, 0.90, 0.72) : vec3(0.78, 0.88, 1.0));
+      if (office > 0.5) col = dkbHash(vec3(c.y, id, 41.0)) < 0.80 ? vec3(0.80, 0.90, 1.0) : vec3(1.0, 0.82, 0.55);
+      float power = 0.35 + 1.0 * pow(dkbHash(vec3(c.yx, id + 2.0)), 2.0);     // 明るさは窓ごとにばらばら
+      vec3 sum = col * win * sw * power * (office > 0.5 ? 0.62 : 1.0);
+      float far = clamp((max(fwidth(uv.x), fwidth(uv.y)) - 0.45) * 1.6, 0.0, 1.0);
+      if (far > 0.0){                                       // 遠くは、大きめの光の粒にまとめる
+        vec2 g = uv / 2.5; vec2 gc = floor(g);
+        float dotOn = step(1.0 - need * 0.8, dkbHash(vec3(gc, id + 21.0))) * step(dkbHash(vec3(gc, id + 22.0)), u_night);
+        vec3 dc = office > 0.5 ? vec3(0.80, 0.90, 1.0) : mix(vec3(1.0, 0.66, 0.32), vec3(1.0, 0.92, 0.80), dkbHash(vec3(gc, id)));
+        sum = mix(sum, dc * dotOn * (office > 0.5 ? 0.5 : 0.75), far);
       }
-      sum *= 0.80 + 0.4 * dkbNoise(uv * vec2(2.0, 3.0) + id);           // 絵の具のむら
-      float far = clamp((max(fwidth(uv.x), fwidth(uv.y)) - 0.35) * 1.8, 0.0, 1.0);
-      float wash = rate * (0.35 + 0.5 * dkbNoise(uv * 0.35 + id));      // 遠くは、ぼんやりとした色のにじみに
-      sum = mix(sum, mix(vec3(1.0, 0.64, 0.30), vec3(0.80, 0.90, 1.0), office) * wash * (0.40 + 0.20 * office), far);
-      sum = sum / (1.0 + sum * 0.9);                                   // 明るくなりすぎないように
-      material.emissive += sum * 0.68;
+      material.emissive += sum * 0.95;
     }`;
   const rangeShader = new C.CustomShader({
     uniforms: {
@@ -1023,7 +1040,7 @@
   const copyShader = makeCopyShader();
   const copyShaders = new Map(); // 有名な建物をコピーした場合：置いた場所を中心にした専用の明かり
   function updateLights(){
-    const night = lastDim <= 0.35 ? 1 : 0;
+    const night = state.dusk || 0;
     const { lon, lat } = viewCenter();
     const up = C.Ellipsoid.WGS84.geodeticSurfaceNormal(C.Cartesian3.fromDegrees(lon, lat), new C.Cartesian3());
     for (const sh of [rangeShader, copyShader]){ sh.setUniform('u_night', night); sh.setUniform('u_up', up); }
@@ -2055,10 +2072,10 @@
     state.placed.forEach(item => (item.gmlIds || []).forEach(id =>
       lampCache.get(id)?.pts.forEach(p => add(C.Matrix4.multiplyByPoint(item.tileset.modelMatrix, p, new C.Cartesian3()), phaseOf(id + '@' + item.destH)))));
   }
-  setInterval(() => { if (lastDim <= 0.35){ scanTall(); rebuildLamps(); } }, 1000);
+  setInterval(() => { if (state.dusk > 0.3){ scanTall(); rebuildLamps(); } }, 1000);
   // 点滅：どのビルも3秒間隔（1.5秒点いて1.5秒消える）。タイミングはビルごとにずらす
   scene.preRender.addEventListener(() => {
-    lamps.show = lastDim <= 0.35;
+    lamps.show = state.dusk > 0.3;
     if (!lamps.show) return;
     const now = performance.now();
     blinkList.forEach(l => {
@@ -2075,7 +2092,218 @@
   });
   window._lamps = { tileIds, shownIds, blinkList, lampCache, lamps, scanTall, rebuildLamps, lampQueue };
 
-  window._dbg = { state, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature, place: p => place(p), toggleGroupPart, placeAt: (c, o) => placeAt(c, o) }; // デバッグ用
+
+  // ====== 街灯（国土地理院の道路データに沿って光の粒を置く） ======
+  const roadLines = new Map();   // 車の光を走らせる大きい道路
+  {
+    let libs;
+    const loadLibs = () => libs || (libs = Promise.all([
+      import('https://cdn.jsdelivr.net/npm/@mapbox/vector-tile@1.3.1/+esm'),
+      import('https://cdn.jsdelivr.net/npm/pbf@3.2.1/+esm')]).then(([v, p]) => ({ VectorTile: v.VectorTile || v.default.VectorTile, Pbf: p.default })));
+    const blank = document.createElement('canvas'); blank.width = blank.height = 4;
+    const rnd = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
+    const sprite = rgb => { const c = document.createElement('canvas'); c.width = c.height = 32; const g = c.getContext('2d');
+      const r = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+      r.addColorStop(0, `rgba(255,250,235,1)`); r.addColorStop(0.18, `rgba(${rgb},0.95)`); r.addColorStop(0.45, `rgba(${rgb},0.22)`); r.addColorStop(1, `rgba(${rgb},0)`);
+      g.fillStyle = r; g.fillRect(0, 0, 32, 32); return c; };
+    const SP = [sprite('255,150,50'), sprite('255,205,130'), sprite('205,225,255'), sprite('120,255,190'), sprite('255,80,70')];
+    async function draw(x, y, z){
+      if (z < 11) return blank;
+      const { VectorTile, Pbf } = await loadLibs();
+      const res = await fetch(`https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/${z}/${x}/${y}.pbf`);
+      if (!res.ok) return blank;
+      const layer = new VectorTile(new Pbf(new Uint8Array(await res.arrayBuffer()))).layers.road;
+      if (!layer) return blank;
+      const S = 512, k = S / layer.extent;
+      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + 0.5) / 2 ** z)));
+      const mpp = 156543 * Math.cos(lat) / 2 ** z / 2;
+      const cv = document.createElement('canvas'); cv.width = cv.height = S;
+      const g = cv.getContext('2d'); g.globalCompositeOperation = 'lighter'; g.lineCap = 'round'; g.lineJoin = 'round';
+      const big = [];
+      let seed = x * 31 + y * 17;
+      for (let i = 0; i < layer.length; i++){
+        const f = layer.feature(i); if (f.type !== 2) continue;
+        const w = Number(f.properties.rnkWidth) || 0, major = w >= 3 || Number(f.properties.rdCtg) === 3, mid = w === 2;
+        for (const line of f.loadGeometry()){
+          if (major || mid){
+            g.strokeStyle = major ? 'rgba(255,165,80,0.20)' : 'rgba(255,180,110,0.09)';
+            g.lineWidth = Math.max((major ? 24 : 12) / mpp, 1.5);
+            g.beginPath(); line.forEach((p, j) => j ? g.lineTo(p.x * k, p.y * k) : g.moveTo(p.x * k, p.y * k)); g.stroke();
+          }
+          if (major && z >= 15) big.push(line.map(p => [(x + p.x / layer.extent) / 2 ** z * 360 - 180,
+            C.Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + p.y / layer.extent) / 2 ** z))))]));
+          const gap = Math.max((major ? 20 : mid ? 26 : 36) / mpp, major ? 4 : 6);
+          let rest = rnd(seed++) * gap;
+          for (let j = 1; j < line.length; j++){
+            const ax = line[j-1].x * k, ay = line[j-1].y * k, dx = line[j].x * k - ax, dy = line[j].y * k - ay, len = Math.hypot(dx, dy);
+            for (; rest < len; rest += gap){
+              const r = rnd(seed++); if (!major && !mid && r < 0.35) continue;
+              const type = major ? (r < 0.55 ? 0 : 1) : r < 0.45 ? 1 : r < 0.75 ? 2 : r < 0.97 ? 0 : r < 0.985 ? 3 : 4;
+              const size = Math.max((major ? 13 : mid ? 11 : 8) / mpp, major ? 6 : 4.5) * (0.7 + 0.7 * rnd(seed++));
+              g.globalAlpha = major ? 1 : 0.45 + 0.55 * rnd(seed++);
+              g.drawImage(SP[type], ax + dx * rest / len - size / 2, ay + dy * rest / len - size / 2, size, size);
+              g.globalAlpha = 1;
+            }
+            rest -= len;
+          }
+        }
+      }
+      if (big.length){ roadLines.set(`${z}/${x}/${y}`, big); if (roadLines.size > 60) roadLines.delete(roadLines.keys().next().value); }
+      return cv;
+    }
+    const prov = new C.UrlTemplateImageryProvider({ url: 'https://cyberjapandata.gsi.go.jp/xyz/experimental_bvmap/{z}/{x}/{y}.pbf',
+      tileWidth: 512, tileHeight: 512, maximumLevel: 16, rectangle: C.Rectangle.fromDegrees(122, 20, 154, 46) });
+    prov.requestImage = (x, y, z) => draw(x, y, z).catch(e => { console.warn('street', e.message); return blank; });
+    const street = viewer.imageryLayers.addImageryProvider(prov);
+    street._dkbStreet = true; street.show = false;
+    viewer.imageryLayers.layerAdded.addEventListener(l => { if (l !== street) viewer.imageryLayers.raiseToTop(street); });
+  }
+
+  // ====== 車のライト（大きい道路の上を走る） ======
+  {
+    const cars = viewer.scene.primitives.add(new C.PointPrimitiveCollection());
+    const list = [], MAX = window.__dkbIOS ? 60 : 350;
+    const near = new C.NearFarScalar(200, 1.3, 4000, 0.45);
+    let lines = [], lastPick = 0, prev = performance.now();
+    viewer.scene.preRender.addEventListener(() => {
+      const now = performance.now(), dt = Math.min(0.1, (now - prev) / 1000); prev = now;
+      cars.show = state.dusk > 0.25; if (!cars.show) return;
+      if (now - lastPick > 2000){
+        lastPick = now;
+        const c = viewCenter();
+        lines = [...roadLines.values()].flat().filter(l => l.length > 1 && Math.hypot((l[0][0] - c.lon) * 90000, (l[0][1] - c.lat) * 111000) < 1500);
+        while (list.length < Math.min(MAX, lines.length * 2))
+          list.push({ p: cars.add({ pixelSize: 3, scaleByDistance: near, color: C.Color.WHITE }), line: null });
+      }
+      if (!lines.length) return;
+      for (const car of list){
+        if (!car.line){
+          car.line = lines[Math.floor(Math.random() * lines.length)]; car.i = 0; car.t = Math.random(); car.v = 7 + Math.random() * 8;
+          car.fwd = Math.random() < 0.5;
+          car.pts = car.fwd ? car.line : car.line.slice().reverse();
+          car.p.color = car.fwd ? C.Color.fromCssColorString('#fff1d6') : C.Color.fromCssColorString('#ff3b30');
+        }
+        const a = car.pts[car.i], b = car.pts[car.i + 1];
+        if (!b){ car.line = null; continue; }
+        const len = Math.hypot((b[0] - a[0]) * 90000, (b[1] - a[1]) * 111000) || 1;
+        car.t += car.v * dt / len;
+        if (car.t >= 1){ car.i++; car.t = 0; continue; }
+        const lon = a[0] + (b[0] - a[0]) * car.t, lat = a[1] + (b[1] - a[1]) * car.t;
+        if (a[2] === undefined){ const h = viewer.scene.globe.getHeight(C.Cartographic.fromDegrees(a[0], a[1])); if (h !== undefined) a[2] = h; }
+        car.p.show = a[2] !== undefined;
+        if (car.p.show) car.p.position = C.Cartesian3.fromDegrees(lon, lat, a[2] + 2.5);
+      }
+    });
+  }
+
+  // ====== 天気と、光のにじみ・もや・雲・雨 ======
+  state.weather = ['cloud', 'rain'].includes(store.get('weather')) ? store.get('weather') : 'clear';
+  {
+    const row = document.createElement('div');
+    row.innerHTML = '<div style="margin:6px 0 4px">天気</div><div style="display:flex;gap:6px">' +
+      [['clear', '☀ 晴れ'], ['cloud', '☁ くもり'], ['rain', '🌧 雨']].map(([k, t]) => `<button data-wx="${k}">${t}</button>`).join('') + '</div>';
+    $('tHelp').after(row);
+    const render = () => row.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.wx === state.weather));
+    row.querySelectorAll('button').forEach(b => b.onclick = () => { state.weather = b.dataset.wx; store.set('weather', state.weather); render(); });
+    render();
+    const up = new C.Cartesian3(), east = new C.Cartesian3(), north = new C.Cartesian3(), cam = new C.Cartesian2();
+    let camH = 0;
+    const stage = new C.PostProcessStage({
+      uniforms: {
+        u_taps: () => window.__dkbIOS ? 10 : 24,
+        u_dusk: () => state.dusk || 0, u_cloud: () => state.weather === 'clear' ? 0.22 : state.weather === 'cloud' ? 0.8 : 0.95,
+        u_wet: () => state.weather === 'rain' ? 1 : 0, u_time: () => performance.now() / 1000 % 3600,
+        u_up: () => up, u_east: () => east, u_north: () => north, u_cam: () => cam, u_camH: () => camH,
+      },
+      fragmentShader: `
+        uniform sampler2D colorTexture; uniform sampler2D depthTexture; in vec2 v_textureCoordinates;
+        uniform float u_dusk, u_cloud, u_wet, u_time, u_camH, u_taps; uniform vec3 u_up, u_east, u_north; uniform vec2 u_cam;
+        float h2(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+        float noise(vec2 x){ vec2 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
+        float fbm(vec2 p){ float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++){ s += a * noise(p); p *= 2.07; a *= 0.5; } return s; }
+        vec3 glowOf(vec2 uv){ vec3 c = texture(colorTexture, uv).rgb; float m = max(c.r, max(c.g, c.b)); return c * smoothstep(0.42, 0.95, m); }
+        void main(){
+          vec2 uv = v_textureCoordinates, px = 1.0 / vec2(textureSize(colorTexture, 0));
+          vec3 col = texture(colorTexture, uv).rgb;
+          float depth = czm_readDepth(depthTexture, uv);
+          bool sky = texture(depthTexture, uv).r >= 0.9999999 || depth >= 0.9999999;
+          vec4 e = czm_windowToEyeCoordinates(gl_FragCoord.xy, sky ? 0.5 : depth);
+          vec3 eye = e.xyz / e.w;
+          vec3 dir = normalize(czm_inverseViewRotation * normalize(eye));
+          float el = dot(dir, u_up);
+          float dist = sky ? 1e6 : length(eye);
+          float night = u_dusk;
+          float gloom = u_cloud * (0.35 + 0.35 * u_wet);
+          col = mix(col, vec3(dot(col, vec3(0.3, 0.59, 0.11))) * 0.8, sky ? 0.0 : gloom * (1.0 - night * 0.6));
+          // もや：遠いほど、街の光を含んだ空気の色になる
+          vec3 air = mix(mix(vec3(0.66, 0.72, 0.80), vec3(0.45, 0.48, 0.52), gloom), mix(vec3(0.075, 0.085, 0.17), vec3(0.13, 0.11, 0.14), u_wet), night);
+          float haze = 1.0 - exp(-max(dist - 600.0, 0.0) / mix(16000.0, 4500.0, u_wet));
+          if (!sky) col = mix(col, max(air, col * 0.8), haze * (night * 0.40 + u_cloud * 0.20 + u_wet * 0.25));
+          // 空：地平線の明るみと雲
+          if (sky){
+            col = mix(col, air * 1.1, gloom * 0.8);
+            col += night * vec3(0.17, 0.12, 0.14) * exp(-max(el, 0.0) * 11.0);
+            if (el > 0.004 && u_camH < 2300.0){
+              float t = (2400.0 - u_camH) / el;
+              vec2 q = (u_cam + vec2(dot(dir, u_east), dot(dir, u_north)) * t) / 2600.0 + vec2(u_time * 0.006, 0.0);
+              float c = smoothstep(1.0 - u_cloud * 0.85, 1.25 - u_cloud * 0.65, fbm(q) * 1.15);
+              c *= smoothstep(0.004, 0.09, el);
+              vec3 day = mix(vec3(0.96, 0.97, 1.0), vec3(0.55, 0.58, 0.63), gloom);
+              vec3 dark = mix(vec3(0.07, 0.075, 0.11), vec3(0.24, 0.17, 0.17), exp(-el * 5.0));
+              col = mix(col, mix(day, dark, night) * (0.85 + 0.3 * fbm(q * 3.0)), c * 0.92);
+            }
+          }
+          // 光のにじみ
+          float amount = max(night, u_wet * 0.4);
+          if (amount > 0.01){
+            vec3 bloom = vec3(0.0); float total = 0.0;
+            float rot = h2(gl_FragCoord.xy) * 6.28;
+            for (int i = 0; i < 24; i++){
+              if (float(i) >= u_taps) break;
+              float f = (float(i) + 0.5) / u_taps, a = float(i) * 2.39996 + rot, r = sqrt(f) * mix(16.0, 30.0, u_wet);
+              float w = 1.0 - f * 0.75;
+              bloom += glowOf(uv + vec2(cos(a), sin(a)) * r * px) * w; total += w;
+            }
+            col += bloom / total * amount * mix(0.75, 1.5, u_wet);
+          }
+          // 雨：ぬれた地面の映り込みと、雨のすじ
+          if (u_wet > 0.5){
+            if (!sky){
+              vec3 ref = vec3(0.0);
+              for (int i = 1; i <= 10; i++){
+                if (u_taps < 20.0 && i > 4) break;
+                float f = float(i);
+                ref += glowOf(uv + vec2(sin(uv.y * 400.0 + f) * 1.5, f * 5.0) * px) * (1.0 - f / 11.0);
+              }
+              col += ref * 0.11 * (0.3 + night);
+            }
+            for (int l = 0; l < 3; l++){
+              float fl = float(l);
+              vec2 p = gl_FragCoord.xy; p.x += p.y * 0.12;
+              float cx = floor(p.x / (5.0 + fl * 3.0)), r = h2(vec2(cx, fl));
+              float y = fract(p.y / (150.0 + 80.0 * r) + u_time * (2.4 + r + fl * 0.4) + r * 7.0);
+              float streak = step(0.82, r) * smoothstep(0.0, 0.05, y) * (1.0 - smoothstep(0.05, 0.28, y)) * (1.0 - smoothstep(0.15, 0.5, abs(fract(p.x / (5.0 + fl * 3.0)) - 0.5)));
+              col += vec3(0.62, 0.68, 0.80) * streak * (0.17 - fl * 0.035);
+            }
+          }
+          col *= mix(vec3(1.0), vec3(0.93, 0.96, 1.10), night);
+          out_FragColor = vec4(col, 1.0);
+        }`,
+    });
+    viewer.scene.postProcessStages.add(stage);
+    viewer.scene.preRender.addEventListener(() => {
+      stage.enabled = (state.dusk || 0) > 0.01 || state.weather !== 'clear';
+      const c = viewer.camera.positionCartographic;
+      camH = c.height;
+      const m = C.Transforms.eastNorthUpToFixedFrame(viewer.camera.positionWC);
+      const col = (i, out) => { const v = C.Matrix4.getColumn(m, i, new C.Cartesian4()); out.x = v.x; out.y = v.y; out.z = v.z; };
+      col(0, east); col(1, north); col(2, up);
+      cam.x = (c.longitude * 6371000 * Math.cos(c.latitude)) % 100000; cam.y = (c.latitude * 6371000) % 100000;
+    });
+    updateShadows();
+  }
+  window._dbg = { state, roadLines, pickGround, footGround, withoutGlobe, placementMatrix, selectFeature, place: p => place(p), toggleGroupPart, placeAt: (c, o) => placeAt(c, o) }; // デバッグ用
   // ---------- 自動保存・自動復旧 ----------
   // 置いた建物と視点を、このタブの中に自動保存（ページを読み込み直しても消えない）
   const SAVE_KEY = 'dkb_real_state';
@@ -2180,6 +2408,7 @@
   // 画質ボタン
   $('tNoon').onclick = () => setTimeMode('noon');
   $('tNight').onclick = () => setTimeMode('night');
+  $('tDusk').onclick = () => setTimeMode('dusk');
   $('tReal').onclick = () => setTimeMode('real');
   renderTime();
   $('qStd').onclick = () => setQuality('standard');
