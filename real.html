@@ -992,14 +992,9 @@
       vec3 col = kind < 0.60 ? vec3(1.0, 0.66, 0.32) : (kind < 0.86 ? vec3(1.0, 0.90, 0.72) : vec3(0.78, 0.88, 1.0));
       if (office > 0.5) col = dkbHash(vec3(c.y, id, 41.0)) < 0.80 ? vec3(0.80, 0.90, 1.0) : vec3(1.0, 0.82, 0.55);
       float power = 0.35 + 1.0 * pow(dkbHash(vec3(c.yx, id + 2.0)), 2.0);     // 明るさは窓ごとにばらばら
+      // 遠くでも窓の描き方は変えない（大きな四角にまとめない）。窓が画面の1点より小さい距離では、点の中の位置だけを無視してちらつきを抑える
+      win = mix(win, 0.45, smoothstep(0.6, 1.3, max(fwidth(uv.x), fwidth(uv.y))));
       vec3 sum = col * win * sw * power * (office > 0.5 ? 0.62 : 1.0);
-      float far = clamp((max(fwidth(uv.x), fwidth(uv.y)) - 0.45) * 1.6, 0.0, 1.0);
-      if (far > 0.0){                                       // 遠くは、大きめの光の粒にまとめる
-        vec2 g = uv / 2.5; vec2 gc = floor(g);
-        float dotOn = step(1.0 - need * 0.8, dkbHash(vec3(gc, id + 21.0))) * step(dkbHash(vec3(gc, id + 22.0)), u_night);
-        vec3 dc = office > 0.5 ? vec3(0.80, 0.90, 1.0) : mix(vec3(1.0, 0.66, 0.32), vec3(1.0, 0.92, 0.80), dkbHash(vec3(gc, id)));
-        sum = mix(sum, dc * dotOn * (office > 0.5 ? 0.5 : 0.75), far);
-      }
       material.emissive += sum * 0.95;
     }`;
   const rangeShader = new C.CustomShader({
