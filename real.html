@@ -2293,7 +2293,9 @@
               if (float(i) >= u_taps) break;
               float f = (float(i) + 0.5) / u_taps, a = float(i) * 2.39996 + rot, r = sqrt(f) * mix(16.0, 30.0, u_wet);
               float w = 1.0 - f * 0.75;
-              bloom += glowOf(uv + vec2(cos(a), sin(a)) * r * px) * w; total += w;
+              vec2 at = uv + vec2(cos(a), sin(a)) * r * px;
+              float keep = (!sky && u_gold > 0.0 && texture(depthTexture, at).r >= 0.9999999) ? 1.0 - u_gold : 1.0;
+              bloom += glowOf(at) * w * keep; total += w;
             }
             col += bloom / total * amount * mix(0.75, 1.5, u_wet);
           }
@@ -2322,8 +2324,8 @@
           if (u_gold > 0.01){
             if (!sky) col *= mix(vec3(1.0), vec3(1.18, 0.86, 0.60), u_gold);
             float mu = max(dot(dir, u_sun), 0.0);
-            float glare = pow(mu, 600.0) * 1.3 + pow(mu, 40.0) * 0.35 + pow(mu, 5.0) * (sky ? 0.16 : 0.09);
-            col += vec3(1.0, 0.66, 0.28) * glare * u_gold;
+            // まぶしい光は空にだけ描く（建物や山の手前に重ねると、太陽が透けて見える）
+            if (sky) col += vec3(1.0, 0.66, 0.28) * (pow(mu, 600.0) * 1.3 + pow(mu, 40.0) * 0.35 + pow(mu, 5.0) * 0.16) * u_gold;
           }
           out_FragColor = vec4(col, 1.0);
         }`,
