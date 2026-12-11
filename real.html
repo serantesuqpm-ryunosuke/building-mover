@@ -956,12 +956,13 @@
       return true;
     }
     // 建物の目印の色を読み取る（1＝オフィス）。Cesium 1.123 の内部の色テーブルを参照する
-    float dkbOffice(float id){
+    vec3 dkbClass(float id){     // x＝低い建物・住宅、y＝高層、z＝オフィス
       #if defined(HAS_SELECTED_FEATURE_ID) && !defined(MULTILINE_BATCH_TEXTURE)
         vec4 c = texture(model_batchTexture, vec2(model_textureStep.y + id * model_textureStep.x, 0.5));
-        return (c.r > 0.999 && c.g > 0.999 && c.b < 0.999 && c.b > 0.99) ? 1.0 : 0.0;
+        if (min(c.r, min(c.g, c.b)) < 0.99) return vec3(0.0);
+        return step(c.rgb, vec3(0.999));
       #else
-        return 0.0;
+        return vec3(0.0);
       #endif
     }
     void dkbWindows(FragmentInput fsInput, inout czm_modelMaterial material){
@@ -978,13 +979,18 @@
       if (abs(dot(n, up)) > 0.3) return;                 // 屋根は光らせない（壁だけ）
       vec3 t = normalize(cross(up, n));
       float id = float(fsInput.featureIds.featureId_0);
-      float office = dkbOffice(id);
+      vec3 cls = dkbClass(id);
+      float office = cls.z;
+      float low = cls.x, tall = cls.y;
+      float boost = tall > 0.5 ? 1.75 : (low > 0.5 ? 0.55 : 0.90);   // 高層が一番明るく、住宅街は控えめ
+      float busy = tall > 0.5 ? 1.25 : (low > 0.5 ? 0.80 : 0.95);    // 点いている窓の多さ
       float cw = office > 0.5 ? 2.2 : 3.0;
       vec2 uv = vec2(dot(p, t) / cw, dot(p, up) / 3.6);
       vec2 c = floor(uv), f = fract(uv);
       float floorOn = dkbHash(vec3(c.y, id, 11.0));
       float rate = 0.16 + 0.34 * dkbHash(vec3(id, 7.0, 3.0));
       float need = office > 0.5 ? (floorOn > 0.50 ? 0.78 : 0.10) : rate * (floorOn > 0.8 ? 1.6 : 0.9);
+      need = min(need * busy, 0.97);
       float turn = step(dkbHash(vec3(c, id + 13.0)) * 0.9 + 0.05, u_night);   // この窓が点く時刻
       float sw = dkbSwitch(vec3(c, id), need) * turn;
       float win = dkbBand(f.x, 0.14, office > 0.5 ? 0.92 : 0.80, 0.07) * dkbBand(f.y, 0.30, 0.74, 0.08);
@@ -995,7 +1001,7 @@
       // 遠くでも窓の描き方は変えない（大きな四角にまとめない）。窓が画面の1点より小さい距離では、点の中の位置だけを無視してちらつきを抑える
       win = mix(win, 0.45, smoothstep(0.6, 1.3, max(fwidth(uv.x), fwidth(uv.y))));
       vec3 sum = col * win * sw * power * (office > 0.5 ? 0.62 : 1.0);
-      material.emissive += sum * 0.95;
+      material.emissive += sum * 0.95 * boost;
     }`;
   const rangeShader = new C.CustomShader({
     uniforms: {
@@ -1310,7 +1316,16 @@
   const idsExpr = ids => ids.map(id => '${gml_id} === ' + q(id)).join(' || ');
   // PLATEAUの用途が「業務施設」「官公庁施設」＝オフィス。目印の色をつけて、明かりのプログラムに伝える
   const OFFICE_IF = "${feature['bldg:usage']} === '業務施設' || ${feature['bldg:usage']} === '官公庁施設'";
-  const copyColor = () => ({ conditions: [[OFFICE_IF, "color('#fffffe')"], ['true', "color('white')"]] });
+  // 目印の色（見た目は白と区別できない）：赤254＝低い建物・住宅、緑254＝高層（100m以上）、青254＝オフィス
+  const HIGH = "Number(${feature['bldg:measuredHeight']})";
+  const TALL_IF = `(${HIGH} >= 100 || Number(\${feature['bldg:storeysAboveGround']}) >= 28 && Number(\${feature['bldg:storeysAboveGround']}) < 200)`;
+  const HOME_IF = ['住宅', '共同住宅', '店舗等併用住宅', '店舗等併用共同住宅', '作業所併用住宅'].map(u => "${feature['bldg:usage']} === '" + u + "'").join(' || ');
+  const LOW_IF = `(${HOME_IF} || !(${HIGH} >= 45))`;
+  const lightRules = () => [
+    [`${TALL_IF} && (${OFFICE_IF})`, "color('#fffefe')"], [TALL_IF, "color('#fffeff')"],
+    [`${LOW_IF} && (${OFFICE_IF})`, "color('#fefffe')"], [LOW_IF, "color('#feffff')"],
+    [OFFICE_IF, "color('#fffffe')"], ['true', "color('white')"]];
+  const copyColor = () => ({ conditions: lightRules() });
   function refreshStyles(){
     const hid = [...hiddenIds()].map(id => ['${gml_id} === ' + q(id), 'false']);
     const color = state.sel ? state.sel.gmlIds.map(id => ['${gml_id} === ' + q(id), "color('#ffd400')"]) : [];
@@ -1318,7 +1333,7 @@
       if (!rec.tileset) return;
       rec.tileset.style = new C.Cesium3DTileStyle({
         show: { conditions: [...hid, ['true', 'true']] },
-        color: { conditions: [...color, [OFFICE_IF, "color('#fffffe')"], ['true', "color('white')"]] },
+        color: { conditions: [...color, ...lightRules()] },
       });
     });
   }
