@@ -61,7 +61,25 @@
 // ---------- エラーを画面に出す（スマホで原因を調べられるように） ----------
 (() => {
   let shown = 0;
+  // 描画が落ちた・始められなかった後の1日は、光の効果を軽くする
+  const goLite = () => { try { localStorage.setItem('dkb_lite', String(Date.now())); } catch {} };
+  window.__dkbGoLite = goLite;
+  try { window.__dkbLite = Date.now() - Number(localStorage.getItem('dkb_lite') || 0) < 24 * 3600 * 1000; } catch {}
+  // 3D描画（WebGL）そのものが始められないときは、直し方を日本語で出す
+  function showWebGL(){
+    if (document.getElementById('glBox')) return;
+    goLite();
+    const b = document.createElement('div'); b.id = 'glBox';
+    b.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:100;width:min(440px,90vw);max-height:90vh;overflow:auto;background:#fff;color:#222;border:1px solid #ddd;border-radius:14px;padding:18px 20px;font:14px/1.7 sans-serif;box-shadow:0 8px 30px rgba(0,0,0,.25)';
+    b.innerHTML = '<b style="font-size:16px">3D表示を始められませんでした</b><p>ブラウザの3D描画（WebGL）が一時的に止まっているようです。次の順に試してください。</p>'
+      + '<ol style="padding-left:20px"><li>ブラウザを<b>すべて閉じて</b>（タブだけでなくアプリごと）、開き直す</li>'
+      + '<li>直らなければ、パソコンを再起動する</li>'
+      + '<li>それでも直らなければ、Chromeの「設定」→「システム」で「グラフィック アクセラレーション」をオンにする</li></ol>'
+      + '<button style="padding:8px 16px;border-radius:8px;border:0;background:#e06c43;color:#fff;font-size:14px" onclick="location.reload()">もう一度読み込む</button>';
+    (document.body || document.documentElement).appendChild(b);
+  }
   function show(msg){
+    if (/WebGL/i.test(String(msg)) && /initiali[sz]ation failed|not support/i.test(String(msg))) return showWebGL();
     if (shown++ > 2) return;
     const box = document.getElementById('errBox') || (() => {
       const b = document.createElement('div'); b.id = 'errBox';
@@ -243,6 +261,8 @@
       </div>
     </div>
     <p class="help" id="qHelp" style="margin:4px 0 10px"></p>
+    <div class="seg" style="margin-bottom:4px"><button id="liteBtn" style="width:100%">⚡ 軽量モード</button></div>
+    <p class="help" id="liteHelp" style="margin:4px 0 10px"></p>
     <div class="quality">
       <span>時間</span>
       <div class="seg">
@@ -390,6 +410,7 @@
     const alive = Number(localStorage.getItem('dkb_alive') || 0);
     if (alive && Date.now() - alive < 10 * 60 * 1000){
       crashedLastTime = true;
+      window.__dkbGoLite?.(); window.__dkbLite = true;
       const before = Math.max(256, Math.min(window.__dkbIOS ? 512 : 1536, Number(store.get('memBudget')) || (window.__dkbIOS ? 512 : 1536)));
       store.set('memBudget', String(Math.max(256, Math.round(before / 2))));
       const order = ['inf', '1.5', '1', '0.5'], cur = store.get('range3dKm');
@@ -544,7 +565,7 @@
   const MB = 1024 * 1024;
   // iPhone・iPadは1ページが使えるメモリの上限がきびしい（超えるとSafariがページを強制的に読み込み直す）ので、最初から少なめ
   const deviceCapMB = window.__dkbIOS ? 512 : 1536;
-  const memBudgetMB = () => Math.max(256, Math.min(deviceCapMB, Number(store.get('memBudget')) || deviceCapMB));
+  const memBudgetMB = () => Math.max(256, Math.min(window.__dkbLite ? Math.min(deviceCapMB, 640) : deviceCapMB, Number(store.get('memBudget')) || deviceCapMB));
   // 同時に読み込む区の数も予算に合わせる（画面に映っている区のうち、中心に近い順）
   const maxAreas = () => window.__dkbIOS ? 2 : memBudgetMB() >= 1000 ? 4 : memBudgetMB() >= 700 ? 3 : 2;
   // 建物データの読み込み方
@@ -729,7 +750,7 @@
     state.loaded.forEach(r => { if (r.tileset) r.tileset.shadows = hi ? C.ShadowMode.CAST_ONLY : C.ShadowMode.DISABLED; });
     updateLights();
     const copies = state.placed.length > 0 || !!state.ghost;
-    viewer.shadows = (hi || (copies && !window.__dkbIOS)) && sunElevation() > 3; }
+    viewer.shadows = !window.__dkbLite && (hi || (copies && !window.__dkbIOS)) && sunElevation() > 3; }
   setInterval(() => { if (state.timeMode === 'real'){ applyTime(); renderTime(); } else if (state.timeMode === 'dusk') applyTime(); updateShadows(); }, 4000);
   function setTimeMode(m){
     state.timeMode = m; store.set('timeMode', m);
@@ -737,6 +758,13 @@
     applyTime(); renderTime(); updateShadows();
   }
 
+  // ---------- 軽量モード：重い・熱くなる・落ちるパソコンやスマホ向け ----------
+  if (store.get('lite') === '1') window.__dkbLite = true;
+  $('liteBtn').onclick = () => {
+    window.__dkbLite = !window.__dkbLite; store.set('lite', window.__dkbLite ? '1' : '');
+    if (!window.__dkbLite) try { localStorage.removeItem('dkb_lite'); } catch {}
+    applyQuality(); updateAreas(); toast(window.__dkbLite ? '軽量モードにしました' : '軽量モードを切りました');
+  };
   function applyQuality(){
     const hi = state.quality === 'high';
     state.loaded.forEach(rec => { if (rec.tileset) rec.tileset.maximumScreenSpaceError = SSE(); }); // ①
@@ -748,6 +776,12 @@
     viewer.resolutionScale = hi ? Math.min(1, 2 / dpr) : 1;                  // 最大でも2倍まで（重くなりすぎないように）
     // ④ ふちのギザギザを消す（MSAA）。外壁の写真はぼかさない方式
     if (scene.msaaSupported) scene.msaaSamples = hi ? 4 : 1;
+    // ⑤ 1秒に描く回数の上限（速い画面で無駄に描かない）。軽量モードは回数・細かさ・影を減らす
+    const lite = !!window.__dkbLite;
+    viewer.targetFrameRate = lite ? 30 : 60;
+    if (lite){ viewer.useBrowserRecommendedResolution = true; viewer.resolutionScale = 0.75; if (scene.msaaSupported) scene.msaaSamples = 1; updateShadows(); }
+    $('liteBtn').classList.toggle('on', lite);
+    $('liteHelp').textContent = lite ? '軽量モード中：少し粗くなり、影がなくなります。車の光とにじみ、読み込む建物の量も減らします。' : '重いときや、落ちるときはオンにしてください。';
     updateStatus();
     $('qStd').classList.toggle('on', !hi); $('qHigh').classList.toggle('on', hi);
     $('qHelp').textContent = hi
@@ -2184,7 +2218,7 @@
   // ====== 車のライト（大きい道路の上を走る） ======
   {
     const cars = viewer.scene.primitives.add(new C.PointPrimitiveCollection());
-    const list = [], MAX = window.__dkbIOS ? 60 : 350;
+    const list = [], MAX = () => window.__dkbIOS || window.__dkbLite ? 60 : 350;
     const near = new C.NearFarScalar(200, 1.3, 4000, 0.45);
     let lines = [], lastPick = 0, prev = performance.now();
     viewer.scene.preRender.addEventListener(() => {
@@ -2194,7 +2228,8 @@
         lastPick = now;
         const c = viewCenter();
         lines = [...roadLines.values()].flat().filter(l => l.length > 1 && Math.hypot((l[0][0] - c.lon) * 90000, (l[0][1] - c.lat) * 111000) < 1500);
-        while (list.length < Math.min(MAX, lines.length * 2))
+        while (list.length > MAX()) cars.remove(list.pop().p);
+        while (list.length < Math.min(MAX(), lines.length * 2))
           list.push({ p: cars.add({ pixelSize: 3, scaleByDistance: near, color: C.Color.WHITE }), line: null });
       }
       if (!lines.length) return;
@@ -2233,7 +2268,7 @@
     const sunDir = new C.Cartesian3(1, 0, 0);
     const stage = new C.PostProcessStage({
       uniforms: {
-        u_taps: () => window.__dkbIOS ? 10 : 24,
+        u_taps: () => window.__dkbLite ? 8 : window.__dkbIOS ? 10 : 24,
         u_dusk: () => state.dusk || 0, u_cloud: () => state.weather === 'clear' ? 0.22 : state.weather === 'cloud' ? 0.8 : 0.95,
         u_wet: () => state.weather === 'rain' ? 1 : 0, u_time: () => performance.now() / 1000 % 3600,
         u_gold: () => (state.gold || 0) * (state.weather === 'rain' ? 0.15 : state.weather === 'cloud' ? 0.55 : 1), u_sun: () => sunDir,
@@ -2411,6 +2446,7 @@
   // グラフィック機能（WebGL）が落ちたら、置いた建物と視点を保存してページを立て直す
   scene.canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault(); console.warn('webgl context lost');
+    window.__dkbGoLite?.();
     // メモリが足りなかったので、次からはメモリの予算を半分にする（最小384MB）
     const before = memBudgetMB();
     if (before > 384){ store.set('memBudget', String(Math.max(384, Math.round(before / 2)))); store.set('memReduced', '1'); }
